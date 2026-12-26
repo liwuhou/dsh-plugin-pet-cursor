@@ -1,142 +1,913 @@
 'use strict';
-const canvas = document.querySelector('canvas');
-const ctx = canvas.getContext('2d');
-const ratio = devicePixelRatio;
-canvas.width = canvas.height = 300 * ratio;
-ctx.scale(ratio, ratio);
-let cat, last, lastMove, frame, reported;
-let frameCount = 0, started = 0, worst = 0;
-// The macOS low-power toggle caps drawing even if the display schedules
-// requestAnimationFrame at its native refresh rate.
-let limited = false, nextDraw = 0;
-function setLowPower(enabled) {
-    limited = enabled;
-    nextDraw = frameCount = started = worst = 0;
-}
-function tick(now) {
-    if (limited) {
-        if (now + 2 < nextDraw) {
-            frame = requestAnimationFrame(tick);
-            return;
-        }
-        const interval = 1000 / 60;
-        if (!nextDraw || now - nextDraw > interval) nextDraw = now;
-        nextDraw += interval;
-    }
-    if (!started) started = now;
-    if (now > started + 500) {
-        frameCount++;
-        worst = Math.max(worst,now-last);
-        if (now > started+3500) {
-            webkit.messageHandlers.status.postMessage("fps "+(1000*frameCount/(now-started-500)).toFixed(1)+" worstMs "+worst.toFixed(1));
-            started = frameCount = worst = 0;
-        }
-    }
-    const dt = Math.min(.05, Math.max(.001, (now-last)/1000));
-    last = now;
-    const p = cat.update(dt, now);
-    // Keep the original world coordinates for the rig, but repaint only the cat.
-    const x = Math.round(p.x)-150, y = Math.round(p.y)-190;
-    canvas.style.transform = 'translate3d('+x+'px,'+y+'px,0)';
-    ctx.clearRect(0,0,300,300);
-    ctx.save();
-    ctx.translate(-x,-y);
-    CatRig.draw(ctx,p.pose,{x:p.x,y:p.y,scale:p.scale,view:[0,0,innerWidth,innerHeight]});
-    ctx.restore();
-    drawYarn(p,dt,now);
-    if (!reported) {
-        reported = true;
-        webkit.messageHandlers.status.postMessage('drawn');
-    }
-    frame = requestAnimationFrame(tick);
-}
-function input(x,y,coat,scale,action,dx,dy) {
-    const now = performance.now();
-    CatRig.coat = coat;
-    if (!cat) {
-        cat = CatController.create({x,y,scale});
-        cat.setBounds(innerWidth,innerHeight);
-        last = now-16;
-        frame = requestAnimationFrame(tick);
-    }
-    cat.setScale(scale);
-    if (!lastMove || x!==lastMove.x || y!==lastMove.y) {
-        cat.pointerMove(x,y,now);
-        lastMove = {x,y};
-    }
-    if (action==='drag' && !held) beginYarn(x,y,scale);
-    if (action==='drop' && held) releaseYarn(now);
-    if (action==='drag' || action==='drop') return;
-    if (action==='scroll') cat.scroll(dx,dy,now);
-    else if (action) cat.press(action,x,y,now);
-}
-function stopCat() {
-    nextDraw = frameCount = started = worst = 0;
-    cancelAnimationFrame(frame);
-    held = false;
-    yarn = cat = lastMove = null;
-    ballCanvas.hidden = true;
-    ctx.clearRect(0,0,300,300);
-}
-window.onerror = message => webkit.messageHandlers.status.postMessage(String(message));
-webkit.messageHandlers.status.postMessage('ready');
+(function(G) {
+    const WORK_SIT_AFTER = 1e6;
+    const WORK_SLEEP_AFTER = 1e9;
+    const PLAY_SIT_AFTER = 1;
+    const PLAY_SLEEP_AFTER = 2.2;
+    const AGENT_STATES = new Set([
+        'idle', 'thinking', 'streaming', 'tool_running',
+        'waiting_approval', 'completed', 'error'
+    ]);
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// Separate layer lets the released ball travel independently of the cat.
-const ballCanvas = canvas.cloneNode();
-document.body.append(ballCanvas);
-const brush = ballCanvas.getContext('2d');
-brush.scale(ratio,ratio);
-const sin = Math.sin(CatRig.ELEVATION), cos = Math.cos(CatRig.ELEVATION);
-let yarn, held = false, released, gripTime, grabbed;
-function beginYarn(x,y,scale) {
-    yarn = createYarn();
-    yarn.bounds(0,innerWidth,0,innerHeight,scale,true);
-    const b = yarn.b;
-    b.x = x;
-    b.z = (y+b.r*cos)/sin;
-    for (const [i,t] of b.tail.entries()) {
-        t.x = x+i*b.r*.2;
-        t.z = b.z+Math.sin(i*.62)*b.r*.42;
+    function create(options) {
+        const opts = options || {};
+        const CatRigRef = opts.CatRig || G.CatRig;
+        const CatClipsRef = opts.CatClips || G.CatClips;
+        const CatControllerRef = opts.CatController || G.CatController;
+        const CatRoamRef = opts.CatRoam || G.CatRoam;
+        const createYarnFn = opts.createYarn || G.createYarn;
+
+        const canvas = opts.canvas;
+        const ballCanvas = opts.ballCanvas;
+        const ctx = canvas.getContext('2d');
+        const brush = ballCanvas.getContext('2d');
+        const ratio = opts.getDevicePixelRatio ? opts.getDevicePixelRatio() : (G.devicePixelRatio || 1);
+        canvas.width = canvas.height = 300 * ratio;
+        ctx.scale(ratio, ratio);
+        ballCanvas.width = ballCanvas.height = 300 * ratio;
+        brush.scale(ratio, ratio);
+
+        const sin = Math.sin(CatRigRef.ELEVATION);
+        const cos = Math.cos(CatRigRef.ELEVATION);
+        const onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : function() {};
+        const getViewport = typeof opts.getViewport === 'function'
+            ? opts.getViewport
+            : function() { return {width: G.innerWidth || 1280, height: G.innerHeight || 800}; };
+        const reqFrame = opts.requestFrame || (cb => G.requestAnimationFrame(cb));
+        const cancelFrame = opts.cancelFrame || (id => G.cancelAnimationFrame(id));
+        const nowFn = opts.now || (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+
+        const roam = CatRoamRef.create(opts.roamOptions || {});
+
+        let mode = 'work';
+        let coat = 'black';
+        let scale = 0.78;
+        let limited = false;
+        let soundBubble = true;
+        let meowCount = 0;
+
+        let agentState = 'idle';
+        let effectiveState = 'idle';
+        let agentSeq = null;
+        let transientRemaining = 0;
+        let alertAcked = false;
+        let alertTimer = 0;
+        let pawDelay = -1;
+        let pawSide = 'left';
+
+        let cat = null;
+        let lastMove = null;
+        let last = 0;
+        let lastSim = 0;
+        let nextDraw = 0;
+        let frame = null;
+        let reported = false;
+        let frameCount = 0;
+        let started = 0;
+        let worst = 0;
+        let testClock = 0;
+
+        let yarn = null;
+        let held = false;
+        let released = 0;
+        let gripTime = 0;
+        let grabbed = false;
+
+        let toolYarn = null;
+        let toolPhase = 'grab';
+        let toolTimer = 0;
+        let toolPawTimer = 0;
+        let toolPawSide = 'left';
+        let toolFade = 0;
+
+        let draggingCat = false;
+        let dragX = 0;
+        let dragY = 0;
+        let dragVx = 0;
+        let dragPhase = 0;
+        let dragYaw = -Math.PI / 4;
+        let dragSwing = 0;
+
+        let catX = 0;
+        let catY = 0;
+        let lastPoseState = 'idle';
+        let lastSentPos = {x: -1e9, y: -1e9, state: ''};
+        let vpWidth = getViewport().width;
+        let vpHeight = getViewport().height;
+
+        function applyCoat(nextCoat) {
+            if (!nextCoat || !CatRigRef.COATS[nextCoat]) return false;
+            coat = nextCoat;
+            CatRigRef.coat = coat;
+            CatClipsRef.animal = CatRigRef.animal;
+            return true;
+        }
+
+        applyCoat(coat);
+
+        function applyTuneForMode(m) {
+            if (m === 'play') {
+                CatControllerRef.TUNE.sitAfter = PLAY_SIT_AFTER;
+                CatControllerRef.TUNE.sleepAfter = PLAY_SLEEP_AFTER;
+            } else {
+                CatControllerRef.TUNE.sitAfter = WORK_SIT_AFTER;
+                CatControllerRef.TUNE.sleepAfter = WORK_SLEEP_AFTER;
+            }
+        }
+
+        applyTuneForMode(mode);
+
+        function syncViewportFromHost() {
+            const vp = getViewport();
+            if (vp.width > 0 && vp.height > 0) {
+                vpWidth = vp.width;
+                vpHeight = vp.height;
+                if (cat) cat.setBounds(vpWidth, vpHeight);
+            }
+        }
+
+        function setViewportSize(width, height) {
+            if (!(width > 0) || !(height > 0)) return;
+            vpWidth = width;
+            vpHeight = height;
+            if (cat) cat.setBounds(vpWidth, vpHeight);
+            if (yarn) yarn.bounds(0, vpWidth, 0, vpHeight, scale, false);
+            if (toolYarn) toolYarn.bounds(0, vpWidth, 0, vpHeight, scale, false);
+        }
+
+        function attachCatListeners(c) {
+            if (c && typeof c.on === 'function') {
+                c.on('meow', () => { meowCount += 1; });
+            }
+            return c;
+        }
+
+        function ensureCat(x, y, now) {
+            syncViewportFromHost();
+            if (cat) return cat;
+            const startX = isFinite(x) ? x : vpWidth * 0.78;
+            const startY = isFinite(y) ? y : vpHeight * 0.76;
+            cat = attachCatListeners(CatControllerRef.create({x: startX, y: startY, scale}));
+            cat.setBounds(vpWidth, vpHeight);
+            catX = startX;
+            catY = startY;
+            last = now - 16;
+            lastSim = now - 16;
+            return cat;
+        }
+
+        function ensureLoop() {
+            if (mode === 'paused' || frame != null) return;
+            const now = nowFn();
+            if (!last) last = now - 16;
+            if (!lastSim) lastSim = now - 16;
+            frame = reqFrame(tick);
+        }
+
+        function stopLoop() {
+            if (frame != null) {
+                cancelFrame(frame);
+                frame = null;
+            }
+            nextDraw = frameCount = started = worst = 0;
+        }
+
+        function clearYarn() {
+            held = false;
+            grabbed = false;
+            yarn = null;
+            ballCanvas.hidden = true;
+            brush.clearRect(0, 0, 300, 300);
+        }
+
+        function clearToolYarn() {
+            toolYarn = null;
+            toolFade = 0;
+            if (!yarn) {
+                ballCanvas.hidden = true;
+                brush.clearRect(0, 0, 300, 300);
+            }
+        }
+
+        function stopCatInPlace(now) {
+            if (!cat) return;
+            const reach = cat._ && cat._.facts ? cat._.facts.reach : 41.8;
+            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+            const rx = clamp(catX + reach * scale * Math.sin(yaw), 0, vpWidth);
+            const ry = clamp(catY + reach * scale * sin * Math.cos(yaw), 0, vpHeight);
+            cat.pointerMove(rx, ry, now);
+            lastMove = {x: rx, y: ry};
+        }
+
+        function spawnToolYarn(now) {
+            if (!cat || !createYarnFn) return;
+            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+            const reach = (cat._ && cat._.facts ? cat._.facts.reach : 41.8) * scale;
+            const bx = clamp(catX + reach * Math.sin(yaw), 30, vpWidth - 30);
+            const by = clamp(catY + reach * sin * Math.cos(yaw), 40, vpHeight - 20);
+            toolYarn = createYarnFn();
+            toolYarn.bounds(0, vpWidth, 0, vpHeight, scale, true);
+            const b = toolYarn.b;
+            b.x = bx;
+            b.z = (by + b.r * cos) / sin;
+            for (const [i, t] of b.tail.entries()) {
+                t.x = bx + i * b.r * 0.2;
+                t.z = b.z + Math.sin(i * 0.62) * b.r * 0.42;
+            }
+            toolPhase = 'grab';
+            toolTimer = 1.4;
+            toolPawTimer = 0.75;
+            toolFade = 0;
+            cat.pointerMove(bx, by, now);
+            cat.grab({height: b.r * 1.45 / scale, dy: b.r * cos});
+        }
+
+        function applyAgentStateNow(now) {
+            if (mode !== 'work' || draggingCat) return;
+            ensureCat(undefined, undefined, now);
+            cat.setScale(scale);
+            transientRemaining = 0;
+            pawDelay = -1;
+            alertTimer = 0;
+
+            if (effectiveState === 'waiting_approval') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.setLoading(false);
+                cat.drop();
+                clearToolYarn();
+                if (!alertAcked) {
+                    if (soundBubble) {
+                        cat.meow(1);
+                    } else {
+                        cat.trigger('sit');
+                    }
+                    pawDelay = 0.35;
+                    pawSide = 'left';
+                } else {
+                    cat.trigger('sit');
+                }
+            } else if (effectiveState === 'error') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.setLoading(false);
+                cat.drop();
+                clearToolYarn();
+                cat.trigger('spinFall');
+                transientRemaining = 3.6;
+            } else if (effectiveState === 'tool_running') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.setLoading(false);
+                if (!toolYarn) spawnToolYarn(now);
+            } else if (effectiveState === 'thinking') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.drop();
+                clearToolYarn();
+                cat.setLoading(true);
+            } else if (effectiveState === 'streaming') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.setLoading(false);
+                cat.drop();
+                clearToolYarn();
+                cat.trigger('sit');
+            } else if (effectiveState === 'completed') {
+                roam.suspend();
+                stopCatInPlace(now);
+                cat.setLoading(false);
+                cat.drop();
+                clearToolYarn();
+                cat.trigger('purr360');
+                transientRemaining = 2.6;
+            } else {
+                cat.setLoading(false);
+                cat.drop();
+                clearToolYarn();
+            }
+        }
+
+        function setAgentState(payload) {
+            const p = typeof payload === 'string' ? {state: payload} : (payload || {});
+            const nextState = AGENT_STATES.has(p.state) ? p.state : 'idle';
+            const nextSeq = p.seq != null ? p.seq : null;
+            const changed = nextState !== agentState || nextSeq !== agentSeq;
+            agentState = nextState;
+            effectiveState = nextState;
+            agentSeq = nextSeq;
+            if (nextState === 'waiting_approval') {
+                if (changed) alertAcked = Boolean(p.alertAcked);
+                else if (p.alertAcked === true) alertAcked = true;
+            } else {
+                alertAcked = false;
+            }
+            if (mode === 'work' && !draggingCat) {
+                applyAgentStateNow(nowFn());
+                ensureLoop();
+            }
+        }
+
+        function resetCatAtCurrentPos(now) {
+            if (!cat) {
+                ensureCat(undefined, undefined, now);
+                return;
+            }
+            syncViewportFromHost();
+            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+            const reach = cat._ && cat._.facts ? cat._.facts.reach : 41.8;
+            const baseX = isFinite(catX) && catX > 0 ? catX : vpWidth * 0.78;
+            const baseY = isFinite(catY) && catY > 0 ? catY : vpHeight * 0.76;
+            const nextX = vpWidth > 80 ? clamp(baseX, 40, vpWidth - 40) : clamp(baseX, 0, vpWidth);
+            const nextY = vpHeight > 80 ? clamp(baseY, 60, vpHeight - 20) : clamp(baseY, 0, vpHeight);
+            const hx = clamp(nextX + reach * scale * Math.sin(yaw), 0, vpWidth);
+            const hy = clamp(nextY + reach * scale * sin * Math.cos(yaw), 0, vpHeight);
+            cat = attachCatListeners(CatControllerRef.create({x: hx, y: hy, scale, heading: yaw}));
+            cat.setBounds(vpWidth, vpHeight);
+            catX = nextX;
+            catY = nextY;
+            lastPoseState = 'idle';
+            last = now - 16;
+            lastSim = now - 16;
+        }
+
+        function setConfig(cfg) {
+            const c = cfg || {};
+            if (c.coat != null) applyCoat(c.coat);
+            if (typeof c.scale === 'number' && c.scale > 0) {
+                scale = c.scale;
+                if (cat) cat.setScale(scale);
+            }
+            if (typeof c.lowPower === 'boolean') setLowPower(c.lowPower);
+            if (typeof c.soundBubble === 'boolean') soundBubble = c.soundBubble;
+            if (c.mode === 'work' || c.mode === 'play' || c.mode === 'paused') {
+                const prevMode = mode;
+                mode = c.mode;
+                applyTuneForMode(mode);
+                if (mode === 'paused') {
+                    roam.reset();
+                    stopLoop();
+                    draggingCat = false;
+                    clearYarn();
+                    clearToolYarn();
+                    pawDelay = -1;
+                    transientRemaining = 0;
+                    alertTimer = 0;
+                    lastPoseState = 'idle';
+                    ctx.clearRect(0, 0, 300, 300);
+                    return;
+                }
+                const now = nowFn();
+                if (prevMode !== mode) {
+                    roam.reset(catX, catY);
+                    draggingCat = false;
+                    clearYarn();
+                    clearToolYarn();
+                    pawDelay = -1;
+                    transientRemaining = 0;
+                    alertTimer = 0;
+                    lastMove = null;
+                    ctx.clearRect(0, 0, 300, 300);
+                    if (cat) resetCatAtCurrentPos(now);
+                    else ensureCat(undefined, undefined, now);
+                } else {
+                    ensureCat(undefined, undefined, now);
+                    if (cat) cat.setScale(scale);
+                }
+                if (mode === 'play') {
+                    roam.suspend();
+                    draggingCat = false;
+                    clearToolYarn();
+                    if (cat) {
+                        cat.setLoading(false);
+                        cat.drop();
+                    }
+                } else if (mode === 'work') {
+                    clearYarn();
+                    if (prevMode !== 'work') {
+                        effectiveState = agentState;
+                        applyAgentStateNow(now);
+                    }
+                }
+                ensureLoop();
+            }
+        }
+
+        function setLowPower(enabled) {
+            limited = !!enabled;
+            nextDraw = frameCount = started = worst = 0;
+        }
+
+        function targetFpsForCurrentState() {
+            if (mode === 'paused') return 0;
+            if (draggingCat) return 60;
+            if (mode === 'play') return 60;
+            if (effectiveState === 'thinking') return limited ? 30 : 45;
+            if (effectiveState === 'streaming') return 20;
+            if (effectiveState === 'idle') return roam.desiredFps || 60;
+            return 60;
+        }
+
+        function emitPos(x, y, stateName) {
+            if (Math.hypot(x - lastSentPos.x, y - lastSentPos.y) >= 1 || stateName !== lastSentPos.state) {
+                lastSentPos = {x, y, state: stateName};
+                onStatus({type: 'pos', x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, state: stateName});
+            }
+        }
+
+        function beginYarn(x, y, sc) {
+            yarn = createYarnFn();
+            yarn.bounds(0, vpWidth, 0, vpHeight, sc, true);
+            const b = yarn.b;
+            b.x = x;
+            b.z = (y + b.r * cos) / sin;
+            for (const [i, t] of b.tail.entries()) {
+                t.x = x + i * b.r * 0.2;
+                t.z = b.z + Math.sin(i * 0.62) * b.r * 0.42;
+            }
+            held = true;
+            gripTime = 0;
+            grabbed = cat.grab({height: b.r * 1.45 / sc, dy: b.r * cos});
+        }
+
+        function releaseYarn(now) {
+            if (cat) cat.drop();
+            held = false;
+            released = now;
+            if (!yarn) return;
+            const b = yarn.b;
+            const speed = Math.hypot(b.vx, b.vz);
+            const factor = speed < 60 ? 0 : Math.min(1, 1100 / speed);
+            b.vx *= factor;
+            b.vz *= factor;
+        }
+
+        function drawPlayYarn(p, dt, now) {
+            if (!yarn) return;
+            const b = yarn.b;
+            if (held) {
+                if (!grabbed) grabbed = cat.grab({height: b.r * 1.45 / p.scale, dy: b.r * cos});
+                gripTime += dt;
+                const g = (p.grip && p.grip.g) || 0;
+                const angle = p.pose.root.yaw;
+                const x = p.hotspot.x;
+                const y = p.hotspot.y + b.r * cos;
+                const tx = x + g * (((p.grip && p.grip.x) || 0) + Math.sin(angle) * b.r * 0.85 - x);
+                const ty = y + g * (((p.grip && p.grip.y) || 0) + Math.cos(angle) * b.r * 0.85 * sin - y);
+                const blend = Math.max(1 - Math.exp(-dt / 0.035), Math.min(1, gripTime / 0.3));
+                yarn.carry(b.x + (tx - b.x) * blend, b.z + (ty / sin - b.z) * blend, dt);
+            } else if (now - released >= 900) {
+                ballCanvas.hidden = true;
+                yarn = null;
+                return;
+            }
+            yarn.step(dt, held);
+            renderBallCanvas(b, held ? 1 : Math.min(1, (900 - now + released) / 500), yarn);
+        }
+
+        function stepAndDrawToolYarn(p, dt, now) {
+            if (!toolYarn) return;
+            const b = toolYarn.b;
+            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+            const reach = (cat._ && cat._.facts ? cat._.facts.reach : 41.8) * scale;
+            const homeX = clamp(p.x + reach * Math.sin(yaw), 30, vpWidth - 30);
+            const homeY = clamp(p.y + reach * sin * Math.cos(yaw), 40, vpHeight - 20);
+            const homeZ = (homeY + b.r * cos) / sin;
+
+            if (effectiveState === 'tool_running') {
+                toolFade = 0;
+                toolTimer -= dt;
+                if (toolPhase === 'grab') {
+                    const gx = p.grip && p.grip.g > 0.05 ? p.grip.x : homeX;
+                    const gy = p.grip && p.grip.g > 0.05 ? p.grip.y + b.r * cos : homeY + b.r * cos;
+                    const blend = 1 - Math.exp(-dt / 0.05);
+                    toolYarn.carry(b.x + (gx - b.x) * blend, b.z + (gy / sin - b.z) * blend, dt);
+                    if (toolTimer <= 0) {
+                        toolPhase = 'paw';
+                        toolTimer = 1.8;
+                        toolPawTimer = 0.2;
+                        cat.drop();
+                    }
+                } else {
+                    toolPawTimer -= dt;
+                    if (toolPawTimer <= 0) {
+                        toolPawTimer = 0.75;
+                        const side = toolPawSide;
+                        toolPawSide = side === 'left' ? 'right' : 'left';
+                        const by = b.z * sin - b.r * cos;
+                        cat.press(side, b.x, by, now);
+                        const kick = side === 'left' ? 1 : -1;
+                        toolYarn.push(kick * 95 * scale, -35 * scale, 120 * scale);
+                    }
+                    b.vx += (homeX - b.x) * 2.5 * dt;
+                    b.vz += (homeZ - b.z) * 2.5 * dt;
+                    if (toolTimer <= 0) {
+                        toolPhase = 'grab';
+                        toolTimer = 1.4;
+                        cat.grab({height: b.r * 1.45 / scale, dy: b.r * cos});
+                    }
+                }
+                toolYarn.step(dt, toolPhase === 'grab');
+                renderBallCanvas(b, 1, toolYarn);
+            } else {
+                toolFade += dt;
+                if (toolFade >= 0.45) {
+                    clearToolYarn();
+                    return;
+                }
+                toolYarn.step(dt, false);
+                renderBallCanvas(b, Math.max(0, 1 - toolFade / 0.45), toolYarn);
+            }
+        }
+
+        function renderBallCanvas(b, opacity, yObj) {
+            const x = Math.round(b.x) - 150;
+            const y = Math.round(b.z * sin) - 150;
+            ballCanvas.hidden = false;
+            ballCanvas.style.opacity = opacity;
+            ballCanvas.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+            brush.clearRect(0, 0, 300, 300);
+            brush.save();
+            brush.translate(-x, -y);
+            yObj.draw(brush);
+            brush.restore();
+        }
+
+        function stepWorkAgent(dt, now) {
+            if (effectiveState === 'waiting_approval') {
+                if (pawDelay >= 0) {
+                    pawDelay -= dt;
+                    if (pawDelay < 0) {
+                        const side = pawSide;
+                        pawSide = side === 'left' ? 'right' : 'left';
+                        const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+                        const reach = (cat._ && cat._.facts ? cat._.facts.reach : 41.8) * scale;
+                        cat.press(
+                            side,
+                            clamp(catX + reach * Math.sin(yaw), 0, vpWidth),
+                            clamp(catY + reach * sin * Math.cos(yaw), 0, vpHeight),
+                            now
+                        );
+                    }
+                }
+                if (!alertAcked) {
+                    alertTimer += dt;
+                    if (alertTimer >= 10) {
+                        alertTimer = 0;
+                        if (soundBubble) {
+                            cat.meow(1);
+                        } else {
+                            cat.trigger('sit');
+                        }
+                        pawDelay = 0.35;
+                    }
+                }
+            } else if (effectiveState === 'error' || effectiveState === 'completed') {
+                transientRemaining -= dt;
+                if (transientRemaining <= 0) {
+                    transientRemaining = 0;
+                    effectiveState = 'idle';
+                    applyAgentStateNow(now);
+                }
+            } else if (effectiveState === 'idle') {
+                roam.update(dt, now, {
+                    mode,
+                    agentState: effectiveState,
+                    dragging: draggingCat,
+                    x: catX,
+                    y: catY,
+                    width: vpWidth,
+                    height: vpHeight,
+                    scale,
+                    cat,
+                    stopInPlace: () => stopCatInPlace(now)
+                });
+            }
+        }
+
+        function renderDangling(dt) {
+            dragPhase = (dragPhase + dt / CatClipsRef.clips.dangling.duration) % 1;
+            const swingTarget = clamp(-dragVx * 0.00055, -0.35, 0.35);
+            dragSwing += (swingTarget - dragSwing) * (1 - Math.exp(-dt / 0.08));
+            dragVx *= Math.exp(-dt / 0.08);
+            const pose = CatClipsRef.clips.dangling.pose(dragPhase, dragYaw);
+            pose.root.yaw += dragYaw;
+            pose.root.roll += dragSwing;
+            pose.fx.phase = dragPhase;
+            const footY = dragY + 46 * scale;
+            const x = Math.round(dragX) - 150;
+            const y = Math.round(footY) - 190;
+            canvas.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+            ctx.clearRect(0, 0, 300, 300);
+            ctx.save();
+            ctx.translate(-x, -y);
+            CatRigRef.coat = coat;
+            CatClipsRef.animal = CatRigRef.animal;
+            CatRigRef.draw(ctx, pose, {x: dragX, y: footY, scale, view: [0, 0, vpWidth, vpHeight]});
+            ctx.restore();
+            lastPoseState = 'dangling';
+            emitPos(dragX, dragY - 6 * scale, 'dangling');
+        }
+
+        function stepSimulation(totalDt, now) {
+            if (draggingCat) return null;
+            ensureCat(undefined, undefined, now);
+            let rem = Math.max(0.001, Math.min(0.25, totalDt));
+            let p = null;
+            let tCursor = now - rem * 1000;
+            while (rem > 0) {
+                const subDt = Math.min(0.05, rem);
+                tCursor += subDt * 1000;
+                if (mode === 'work') stepWorkAgent(subDt, tCursor);
+                p = cat.update(subDt, tCursor);
+                catX = p.x;
+                catY = p.y;
+                rem -= subDt;
+            }
+            return p;
+        }
+
+        function drawFrame(now) {
+            if (mode === 'paused') return;
+            const totalDt = Math.max(0.001, (now - lastSim) / 1000);
+            lastSim = now;
+            CatRigRef.coat = coat;
+            CatClipsRef.animal = CatRigRef.animal;
+
+            if (draggingCat) {
+                renderDangling(Math.min(0.05, totalDt));
+            } else {
+                const p = stepSimulation(totalDt, now);
+                if (!p) return;
+                const x = Math.round(p.x) - 150;
+                const y = Math.round(p.y) - 190;
+                canvas.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+                ctx.clearRect(0, 0, 300, 300);
+                ctx.save();
+                ctx.translate(-x, -y);
+                CatRigRef.draw(ctx, p.pose, {x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
+                ctx.restore();
+                lastPoseState = p.state;
+                const visualY = p.y - (p.state === 'sleep' ? 14 : 26) * scale;
+                emitPos(p.x, visualY, p.state);
+                if (mode === 'play') {
+                    drawPlayYarn(p, Math.min(0.05, totalDt), now);
+                } else {
+                    stepAndDrawToolYarn(p, Math.min(0.05, totalDt), now);
+                }
+            }
+
+            if (!reported) {
+                reported = true;
+                onStatus('drawn');
+            }
+        }
+
+        function tick(now) {
+            frame = null;
+            if (mode === 'paused') return;
+            const fps = targetFpsForCurrentState();
+            if (fps > 0 && (limited || fps < 60)) {
+                if (now + 2 < nextDraw) {
+                    frame = reqFrame(tick);
+                    return;
+                }
+                const interval = 1000 / fps;
+                if (!nextDraw || now - nextDraw > interval) nextDraw = now;
+                nextDraw += interval;
+            }
+            if (!started) started = now;
+            if (now > started + 500) {
+                frameCount++;
+                worst = Math.max(worst, now - last);
+                if (now > started + 3500) {
+                    onStatus('fps ' + (1000 * frameCount / (now - started - 500)).toFixed(1) + ' worstMs ' + worst.toFixed(1));
+                    started = frameCount = worst = 0;
+                }
+            }
+            last = now;
+            drawFrame(now);
+            if (mode !== 'paused') frame = reqFrame(tick);
+        }
+
+        function input(x, y, nextCoat, nextScale, action, dx, dy) {
+            const now = nowFn();
+            if (nextCoat != null) applyCoat(nextCoat);
+            if (typeof nextScale === 'number' && nextScale > 0) scale = nextScale;
+            if (mode === 'paused') return;
+            if (!cat) {
+                cat = attachCatListeners(CatControllerRef.create({x, y, scale}));
+                cat.setBounds(vpWidth, vpHeight);
+                catX = x;
+                catY = y;
+                last = now - 16;
+                lastSim = now - 16;
+                ensureLoop();
+            }
+            cat.setScale(scale);
+            if (!lastMove || x !== lastMove.x || y !== lastMove.y) {
+                cat.pointerMove(x, y, now);
+                lastMove = {x, y};
+            }
+            if (action === 'drag' && !held) beginYarn(x, y, scale);
+            if (action === 'drop' && held) releaseYarn(now);
+            if (action === 'drag' || action === 'drop') return;
+            if (action === 'scroll') cat.scroll(dx, dy, now);
+            else if (action) cat.press(action, x, y, now);
+        }
+
+        function beginCatDrag(x, y) {
+            if (mode !== 'work') return;
+            roam.suspend();
+            roam.notifyInteraction();
+            clearToolYarn();
+            if (cat) {
+                cat.setLoading(false);
+                cat.drop();
+            }
+            draggingCat = true;
+            dragX = x;
+            dragY = y;
+            dragVx = 0;
+            dragPhase = 0;
+            dragSwing = 0;
+            dragYaw = cat && cat._ ? cat._.yaw : -Math.PI / 4;
+            ensureLoop();
+        }
+
+        function moveCatDrag(x, y) {
+            if (!draggingCat) return;
+            dragVx = (x - dragX) * 60;
+            dragX = x;
+            dragY = y;
+        }
+
+        function endCatDrag(x, y) {
+            if (!draggingCat) return;
+            draggingCat = false;
+            const dropX = clamp(isFinite(x) ? x : dragX, 40, vpWidth - 40);
+            const dropY = clamp((isFinite(y) ? y : dragY) + 46 * scale, 60, vpHeight - 20);
+            const reach = cat && cat._ && cat._.facts ? cat._.facts.reach : 41.8;
+            const yaw = dragYaw;
+            const hx = clamp(dropX + reach * scale * Math.sin(yaw), 0, vpWidth);
+            const hy = clamp(dropY + reach * scale * sin * Math.cos(yaw), 0, vpHeight);
+            cat = attachCatListeners(CatControllerRef.create({x: hx, y: hy, scale, heading: yaw}));
+            cat.setBounds(vpWidth, vpHeight);
+            catX = dropX;
+            catY = dropY;
+            lastMove = {x: hx, y: hy};
+            roam.reset(dropX, dropY);
+            roam.notifyInteraction();
+            if (mode === 'work') {
+                applyAgentStateNow(nowFn());
+                ensureLoop();
+            }
+        }
+
+        function petCat() {
+            if (mode === 'paused') return;
+            const now = nowFn();
+            ensureCat(undefined, undefined, now);
+            roam.notifyInteraction();
+            if (effectiveState === 'waiting_approval' && !alertAcked) {
+                alertAcked = true;
+                pawDelay = -1;
+                onStatus({type: 'ack_alert', seq: agentSeq});
+            }
+            cat.trigger('purr360');
+            ensureLoop();
+        }
+
+        function stopCat() {
+            stopLoop();
+            draggingCat = false;
+            roam.reset();
+            clearYarn();
+            clearToolYarn();
+            cat = lastMove = null;
+            lastPoseState = 'idle';
+            ctx.clearRect(0, 0, 300, 300);
+        }
+
+        function stepTestFrame(dtMs) {
+            const step = dtMs > 0 ? dtMs : 16.67;
+            testClock += step;
+            lastSim = testClock - step;
+            last = testClock - step;
+            drawFrame(testClock);
+            return getTestState();
+        }
+
+        function getTestState() {
+            return {
+                mode,
+                coat,
+                rigCoat: CatRigRef.coat,
+                rigAnimal: CatRigRef.animal,
+                clipsAnimal: CatClipsRef.animal,
+                bubbleWord: CatRigRef.getBubbleWord(coat, true),
+                scale,
+                lowPower: limited,
+                soundBubble,
+                meowCount,
+                agentState,
+                effectiveState,
+                alertAcked,
+                alertSeq: agentSeq,
+                poseState: lastPoseState,
+                roamState: roam.state,
+                targetFps: targetFpsForCurrentState(),
+                draggingCat,
+                catX,
+                catY,
+                hasYarn: !!yarn,
+                held,
+                grabbed,
+                ballHidden: !!ballCanvas.hidden,
+                hasToolYarn: !!toolYarn,
+                hasDanglingClip: !!(CatClipsRef.clips && CatClipsRef.clips.dangling),
+                loopActive: frame != null
+            };
+        }
+
+        return {
+            input,
+            setLowPower,
+            stopCat,
+            setConfig,
+            setAgentState,
+            beginCatDrag,
+            moveCatDrag,
+            endCatDrag,
+            petCat,
+            setViewportSize,
+            stepTestFrame,
+            getTestState,
+            roam,
+            get held() { return held; },
+            get grabbed() { return grabbed; },
+            get yarn() { return yarn; },
+            get ballCanvas() { return ballCanvas; },
+            get mode() { return mode; },
+            get coat() { return coat; },
+            get scale() { return scale; }
+        };
     }
-    held = true;
-    gripTime = 0;
-    grabbed = cat.grab({height:b.r*1.45/scale,dy:b.r*cos});
-}
-function releaseYarn(now) {
-    cat.drop();
-    held = false;
-    released = now;
-    const b = yarn.b;
-    const speed = Math.hypot(b.vx,b.vz);
-    const factor = speed < 60 ? 0 : Math.min(1,1100/speed);
-    b.vx *= factor;
-    b.vz *= factor;
-}
-function drawYarn(p,dt,now) {
-    if (!yarn) return;
-    const b = yarn.b;
-    if (held) {
-        if (!grabbed) grabbed = cat.grab({height:b.r*1.45/p.scale,dy:b.r*cos});
-        gripTime += dt;
-        const g = p.grip?.g || 0, angle = p.pose.root.yaw;
-        const x = p.hotspot.x, y = p.hotspot.y+b.r*cos;
-        const tx = x+g*((p.grip?.x || 0)+Math.sin(angle)*b.r*.85-x);
-        const ty = y+g*((p.grip?.y || 0)+Math.cos(angle)*b.r*.85*sin-y);
-        const blend = Math.max(1-Math.exp(-dt/.035),Math.min(1,gripTime/.3));
-        yarn.carry(b.x+(tx-b.x)*blend,b.z+(ty/sin-b.z)*blend,dt);
-    } else if (now-released>=900) {
-        ballCanvas.hidden = true;
-        yarn = null;
-        return;
+
+    const CatStageEngine = {create};
+    G.CatStageEngine = CatStageEngine;
+    if (typeof module !== 'undefined') module.exports = CatStageEngine;
+
+    // Auto-mount inside browser / WKWebView host when a dedicated stage root canvas is present.
+    if (typeof document !== 'undefined' && document.querySelector && !optsDisabled()) {
+        const hasWkBridge = !!(G.webkit && G.webkit.messageHandlers && G.webkit.messageHandlers.status);
+        const mainCanvas = document.querySelector('canvas[data-pet-stage-root]')
+            || (hasWkBridge ? document.querySelector('canvas') : null);
+        if (mainCanvas) {
+            const bCanvas = mainCanvas.cloneNode();
+            if (bCanvas.removeAttribute) bCanvas.removeAttribute('data-pet-stage-root');
+            bCanvas.hidden = true;
+            document.body.append(bCanvas);
+            const postStatus = msg => {
+                if (G.webkit && G.webkit.messageHandlers && G.webkit.messageHandlers.status) {
+                    G.webkit.messageHandlers.status.postMessage(msg);
+                }
+            };
+            const engine = create({
+                canvas: mainCanvas,
+                ballCanvas: bCanvas,
+                onStatus: postStatus,
+                getViewport: () => ({width: G.innerWidth || 1280, height: G.innerHeight || 800})
+            });
+            G.input = engine.input;
+            G.setLowPower = engine.setLowPower;
+            G.stopCat = engine.stopCat;
+            G.setConfig = engine.setConfig;
+            G.setAgentState = engine.setAgentState;
+            G.beginCatDrag = engine.beginCatDrag;
+            G.moveCatDrag = engine.moveCatDrag;
+            G.endCatDrag = engine.endCatDrag;
+            G.petCat = engine.petCat;
+            G.setViewportSize = engine.setViewportSize;
+            G.__stepTestFrame = engine.stepTestFrame;
+            G.__getTestState = engine.getTestState;
+            G.__catStageEngine = engine;
+            Object.defineProperties(G, {
+                held: {get: () => engine.held, configurable: true},
+                grabbed: {get: () => engine.grabbed, configurable: true},
+                yarn: {get: () => engine.yarn, configurable: true},
+                ballCanvas: {get: () => engine.ballCanvas, configurable: true}
+            });
+            G.onerror = message => postStatus(String(message));
+            postStatus('ready');
+        }
     }
-    yarn.step(dt,held);
-    const x = Math.round(b.x)-150, y = Math.round(b.z*sin)-150;
-    ballCanvas.hidden = false;
-    ballCanvas.style.opacity = held ? 1 : Math.min(1,(900-now+released)/500);
-    ballCanvas.style.transform = 'translate3d('+x+'px,'+y+'px,0)';
-    brush.clearRect(0,0,300,300);
-    brush.save();
-    brush.translate(-x,-y);
-    yarn.draw(brush);
-    brush.restore();
-}
+
+    function optsDisabled() {
+        return !!G.__CAT_STAGE_NO_AUTO_MOUNT
+            || (typeof window !== 'undefined' && !!window.__CAT_STAGE_NO_AUTO_MOUNT)
+            || !!G.__DSH_PET_CURSOR_CLIENT__
+            || !!G.__catStageEngine;
+    }
+})(typeof globalThis !== 'undefined' ? globalThis : window);

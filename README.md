@@ -1,144 +1,155 @@
-<p align="center"><img src="Assets/AppIcon.png" width="136" alt="黑猫伸爪推着一团金色毛线"></p>
-<h1 align="center">猫猫光标</h1>
+<p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor 图标：黑猫伸爪推着金色毛线球"></p>
+<h1 align="center">dsh-plugin-pet-cursor</h1>
+<p align="center">桌面萌宠 · DeepSeek Harness 双模式桌面伴侣插件（工作 & 玩耍 · 7 种萌宠 · Agent 7 态联动）</p>
+<p align="center">
+  <a href="./README.en.md">English</a> ·
+  <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">下载最新版</a> ·
+  <a href="#安装与使用">安装与使用</a> ·
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="LICENSE">MIT 许可</a>
+</p>
 
-> **隐私声明**
->
-> 猫猫光标是一款本地光标动画工具，不提供远程控制功能，也不会让他人通过它访问你的电脑。应用只在本机处理鼠标位置、点击和滚动信息，用来显示动画和标记点击位置。应用不会将鼠标轨迹保存到磁盘或上传。
+## 安装与使用
 
+### 兼容范围
 
-<p align="center">一只追着鼠标跑的小猫，住在 Windows 系统托盘或 macOS 菜单栏。</p>
-<p align="center"><a href="https://github.com/SpaceX-Vision/CatCursor/releases/latest">下载最新版</a> · <a href="#从源码构建">从源码构建</a> · <a href="LICENSE">MIT 许可</a></p>
-
-移动鼠标，小猫会追着红点走，离得远了就跑起来。停一会儿，它会坐下、趴下，最后睡着。**红点中心就是点击位置**，不用等小猫追上来。
-
-## Windows v1.2.0 性能大幅提升
-
-Windows 版改用 C++ 和 Win32，只更新小猫和毛线球所在的两个小窗口。与 v1.1.0 相比，同机连续移动测试中，**私有提交内存减少约 98%，CPU 占用降低约 96%**。运行时无需 WebView2 或 .NET。
-
-| 同一条模拟鼠标路径 | v1.1.0 | v1.2.0 |
-| --- | ---: | ---: |
-| 私有提交内存 | 543.1 MiB | 9.4 MiB |
-| 工作集之和 | 606.1 MiB | 29.6 MiB |
-| CPU 占用（一个逻辑核心为 100%） | 77.8% | 3.1% |
-| 进程数（含指针恢复进程） | 8 | 2 |
-
-移动和互动最高 **60 FPS**，睡眠时降到 10 FPS，暂停后停止绘制。小猫保留追逐、拍爪、翻滚和推毛线球等动作。新版使用原模型预绘的多方向动画，转身和动作衔接与 Mac 版略有不同。
-
-<details>
-<summary>测试方法和 GPU 说明</summary>
-
-在同一台 Windows x64 电脑上，两个版本分别注入相同的连续移动坐标，保留各自的刷新机制。启动约 6 秒后，对整个进程树每 0.5 秒采样一次，共 12 次。工作集之和可能重复计算共享页。结果为单机短测，实际占用随硬件、显示缩放和动作变化。
-
-旧版进程树的 GPU 引擎忙碌时间合计约占采样时长的 20.1%。新版未检测到对应的进程 GPU 引擎计数器。该指标不含桌面窗口管理器，不能据此判断整卡利用率或声称 GPU 占用为零。
-
-</details>
-
-## 下载和安装
-
-| 系统 | 下载 | 运行要求 |
+| 运行环境 | 支持级别 | 说明 |
 | --- | --- | --- |
-| Windows | [CatCursor-Windows-x64.zip](https://github.com/SpaceX-Vision/CatCursor/releases/latest/download/CatCursor-Windows-x64.zip) | Windows 10 2004 或更新版本、Windows 11，x64 |
-| macOS | [CatCursor-macOS-arm64.zip](https://github.com/SpaceX-Vision/CatCursor/releases/latest/download/CatCursor-macOS-arm64.zip) | Apple 芯片，macOS 14 或更新版本 |
+| DeepSeek Harness Desktop `>= 0.2.0`（macOS 14+ Universal `arm64`/`x64`） | 全屏原生 + 窗口内画布 | 默认启用全屏原生伴侣进程（`scope: "screen"`） |
+| DeepSeek Harness Desktop `>= 0.2.0`（Windows 10/11 `x64`） | 全屏原生 + 窗口内画布 | 无需 WebView2 或 .NET；受限嵌套 Job Object 下自动切点击穿透红点浮层 |
+| macOS `< 14` / Linux / 非 x64 Windows / Web | 仅窗口内画布兜底 | 自动禁用全屏原生选项，平滑切换至 `scope: "window"` |
 
-### Windows
+### 安装插件
 
-1. **如果之前下载过 v1.2.0 附带的旧 Windows 包，请重新下载。** 退出旧版，解压后双击 `CatCursor.exe`。在文件属性的「详细信息」中可核对产品版本为 1.2.0。
-2. 右键单击任务栏通知区域的猫咪图标，选择黑猫、橘猫或小、中、大三档尺寸。找不到图标时，展开隐藏的托盘图标。
-3. 双击托盘图标即可暂停或继续。要关闭程序，右键选择「退出」。
+1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.2.0.tgz`）。
+2. 在 DeepSeek Harness Desktop 中通过本地插件安装 / 插件市场导入该 `.tgz`，或使用 CLI 安装：
 
-应用未进行代码签名。若 Windows 显示安全提示，请确认下载来源，并用 PowerShell 在下载目录运行 `Get-FileHash .\CatCursor-Windows-x64.zip`，与发布页的 SHA-256 核对。
-
-**恢复系统指针**　程序会临时替换当前会话中的常用系统指针，拖动时隐藏红点。暂停或退出会重新加载当前指针方案。任务管理器里的第二个 CatCursor 进程负责在主程序意外退出时恢复指针。如果两个进程同时被终止，按 Win + R，输入 `main.cpl`，在「指针」选项卡重新应用原方案。也可以在程序所在目录打开 PowerShell，运行以下命令。
-
-```powershell
-.\CatCursor.exe --restore
+```sh
+dsh plugin add ./dsh-plugin-pet-cursor-1.2.0.tgz
 ```
 
-### macOS
+### 客户端快捷面板说明
 
-1. 在 [Releases](https://github.com/SpaceX-Vision/CatCursor/releases/latest) 下载 `CatCursor-macOS-arm64.zip`。预编译版适用于运行 macOS 14 或更新版本的 Apple 芯片 Mac。
-2. 解压后把「猫猫光标.app」拖到「应用程序」，双击打开。
-3. 点击菜单栏的猫咪图标，选择黑猫或橘猫，以及小、中、大三种尺寸。应用不显示 Dock 图标。
-4. 想降低占用时，勾选「低占用模式（60 帧）」。动画绘制和指针采样都会限制在约 60 Hz，取消勾选可恢复最高 120 Hz。选择会在下次启动时保留。
+安装后，侧栏左下角会新增 **「萌宠」** 按钮（`sidebar.footer.action`），圆点实时指示当前 Agent 状态。点击打开快捷面板，所有配置均持久化在 `$DSH_HOME/pet-cursor.json`：
 
-发布包使用临时签名，未经 Apple 公证。若 macOS 阻止打开，请先核对发布页的 SHA-256，或从源码构建。可在终端运行 `shasum -a 256`，在命令后加空格并拖入压缩包，再按回车。
+| 配置项 | 键名 | 可选值与默认值 | 说明 |
+| --- | --- | --- | --- |
+| 模式 | `mode` | **`work`（默认）** / `play` / `paused` | 工作模式（默认）、玩耍模式、暂停（停止绘制与原生伴侣） |
+| 宠物角色 | `coat` | **`black`（默认）** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` | 7 种内置萌宠，切换后同步骨骼与叫声气泡 |
+| 尺寸 | `scale` | `0.55`（小） / **`0.78`（中，默认）** / `1.16`（大） | 控制宠物与互动区域缩放 |
+| 活动范围 | `scope` | **`screen`（全屏原生，默认）** / `window`（仅客户端窗口内） | 当前平台不支持原生伴侣时自动禁用 `screen` 并回落到 `window` |
+| 低功耗模式 | `lowPower` | `false`（默认） / `true` | 降低动画刷新率（如 `thinking` 由 45 FPS 降至 30 FPS） |
+| 保留系统指针 | `keepPointer` | `false`（默认） / `true` | 玩耍模式下强制保留原生指针，兼容未被自动识别的远程桌面软件 |
+| 叫声气泡提醒 | `soundBubble` | **`true`（默认）** / `false` | 关闭后 `waiting_approval` 仍保持坐姿与拍爪，不再弹出叫声气泡 |
 
-#### 与 UU 远程等软件的兼容性
+---
 
-旧版猫猫光标会持续隐藏 macOS 系统指针。这种做法可能与远程桌面软件的指针同步发生冲突，导致你从另一台设备通过 UU 远程操作 Mac 时，**能点击，却无法移动光标**。
+## 核心亮点
 
-从 v1.2.0 起，猫猫光标会在本机判断鼠标事件来自哪个应用，并检查 UU 远程是否显示了全屏控制窗口。检测到远程操作时，猫猫光标会停止隐藏系统箭头，猫咪和红点仍会跟随鼠标。这个判断不需要读取屏幕画面。
+### 双模式对比
 
-仅在后台运行 UU 远程不会触发兼容模式。远程操作结束后，移动 Mac 的鼠标或使用触控板即可恢复自动隐藏。如果你使用的远程桌面软件未被识别，可在猫咪菜单中勾选「始终保留系统指针」。
+| 特性 | 工作模式（`work`，默认） | 玩耍模式（`play`） |
+| --- | --- | --- |
+| 系统指针 | 始终恢复/保留系统原生指针 | 默认红点激光笔光标；拖动推球时暂隐红点，松手立即恢复 |
+| 互动方式 | 左键拎起悬空拖拽、单击撸宠冒爱心（同时确认审批提醒）、右键打开菜单 | 追逐红点、左/中/右键拍爪、按住左键推 3D 毛线球、滚轮翻滚、快速晃动转圈 |
+| 点击穿透与焦点 | 约 99.9% 区域鼠标穿透，不抢夺当前应用焦点 | 全窗口穿透绘制；底层应用正常响应文字选择与文件拖拽 |
+| Agent 状态联动 | 忙时实时同步 7 态动作；闲时自主漫游（观望/坐/伸懒腰/打滚/舔爪），约 45s 后趴下打盹降至 10 FPS | 专注陪玩（静置 1s 坐下、2.2s 打盹），不打断鼠标互动 |
+| 远程桌面兼容 | 本身保留系统指针，无冲突 | macOS 自动识别 UU 远程 / 向日葵 / RustDesk 等并保留指针；也可手动开启「保留系统指针」 |
+| 安全与崩溃自愈 | 退出或暂停自动释放原生进程与指针 | Windows 受限嵌套 `KILL_ON_JOB_CLOSE` Job Object 下自动切换为点击穿透置顶分层红点浮层（不篡改系统指针）；异常退出时宿主自动降级回 `work` 并持久化，Windows 下额外触发 `--restore` 自愈 |
 
-## 和小猫互动
+### 7 种内置萌宠
 
-| 操作 | 效果 |
-| --- | --- |
-| 单击左键、右键或中键 | 小猫用对应的爪子拍一下 |
-| 按住左键拖动 | 红点暂时隐藏，小猫推起毛线球。松手后红点立即恢复，毛线球滚动淡出 |
-| 滚动或快速来回移动鼠标 | 看看小猫会做什么动作 |
-| 悬停在托盘或菜单栏图标上 | 查看近期动画帧率，Mac 版还显示最长帧间隔 |
+| ID | 名称 | 叫声气泡 | 特色动画 |
+| --- | --- | --- | --- |
+| `black` | 黑猫 | `MEOW!` | 默认角色，经典琥珀眼黑猫 |
+| `orange` | 橘猫 | `MEOW!` | 暖橘虎斑纹 |
+| `dog` | 棕小狗 | `WOOF!` | 垂耳小狗，拎起摇尾张嘴 |
+| `pug` | 巴哥犬 | `ARF!` | 卷尾短吻，专属拍爪与翻滚动作 |
+| `dachshund` | 腊肠犬 | `WOOF!` | 长身短腿，专属步态与互动动画 |
+| `hamster` | 金丝熊仓鼠 | `SQUEAK!` | 思考时鼓腮帮，圆润萌态 |
+| `rabbit` | 灰兔子 | `THUMP!` | 双脚蹦跳与跺脚拍爪 |
 
-需要精确选字或调整窗口时，在菜单中暂停并恢复系统指针。选择「恢复猫猫光标」即可继续。退出应用也会恢复系统指针。
+### Agent 7 态联动映射（按优先级 P1 → P7）
 
-## 工作方式与隐私
+宿主通过 `src/host/agent-tracker.mjs` 聚合多会话事件，工作模式下实时驱动萌宠动作（`Resources/desktop.js` 与 `Resources/roam.js`）：
 
-Windows 版使用 Win32 和 Windows 图像处理组件（WIC），按需解码动画帧。透明窗口允许鼠标事件穿透。应用只在本地处理鼠标事件，不保存或上传鼠标轨迹，不写入系统指针方案。猫咪颜色和尺寸保存在 `%LOCALAPPDATA%\CatCursor\preferences.txt`。自绘指针、独占全屏应用或安全桌面可能仍显示原指针。
+| 优先级 | 状态 | 触发事件 | 萌宠动作与目标帧率 |
+| --- | --- | --- | --- |
+| P1 | `waiting_approval` | `approval/asked` 或 `user-questions/request` | 弹出角色专属叫声气泡（关闭 `soundBubble` 时改为坐姿）+ 每 10 秒交替拍爪提醒，单击撸宠或审批完成后解除（60 FPS） |
+| P2 | `error` | `agent/error` 或 `turn/end (reason: error)`（持续 3.6s） | `spinFall` 晕头转向跌倒反馈（60 FPS） |
+| P3 | `tool_running` | `tool/call`（按 `callId` 引用计数） | 唤出 3D 毛线球，交替抓抱与拍打玩耍（60 FPS） |
+| P4 | `thinking` | `turn/start`、`reasoning-delta` 或运行中非流式回合 | `loading` 思考动作（仓鼠会鼓腮帮；45 FPS，低功耗 30 FPS） |
+| P5 | `streaming` | `text-delta` 分片（300ms 滑动窗口） | `sit` 安静陪读坐姿（20 FPS） |
+| P6 | `completed` | `turn/end (reason: completed)`（持续 2.6s） | `purr360` 开心转圈冒爱心庆祝（60 FPS） |
+| P7 | `idle` | 全部会话空闲 | 自主漫游（行走/小跑 + 观望/坐/伸懒腰/打滚/舔爪），约 45s 无操作后趴下进入 10 FPS 省电睡眠 |
 
-以下说明适用于 macOS 版。
-
-Swift 和 AppKit 负责菜单、指针位置和透明窗口，WebKit 在本地绘制猫咪与毛线球。窗口允许鼠标事件穿透，文件拖动、文字选择仍由下方应用处理。应用离线运行，不记录鼠标轨迹到磁盘，不上传数据，不修改系统文件。
-
-指针更新目标最高 120 Hz，实际动画帧率随屏幕和系统负载变化。后台隐藏指针与高刷动画使用非公开系统接口，系统升级后可能回退到系统箭头或较低帧率。部分全屏应用可能短暂显示原指针。
+---
 
 ## 从源码构建
 
-### Windows 构建
+### 插件测试与打包
 
-安装 Visual Studio 2022（含 C++ 桌面开发工具及 Windows SDK）、Node.js 和 npm，在项目根目录用 PowerShell 运行以下命令。构建脚本会生成 `dist/CatCursor-Windows-x64.zip` 并显示 SHA-256。
+要求 Node.js（支持 `node --test`）与 `pnpm` / `npm`：
+
+```sh
+# 运行全部单元测试
+npm test
+# 或
+node --test test/*.test.mjs
+
+# 打包插件 tarball（亦可用 npm pack）
+pnpm pack
+
+# 校验包体积（< 8 MiB 压缩 / < 64 MiB 解压）、路径长度（< 100 B）、无软硬链接及禁用生命周期脚本
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.2.0.tgz
+```
+
+### macOS 原生伴侣与独立桌面应用
+
+要求 macOS 14+ 与 Xcode / Swift 命令行工具：
+
+```sh
+# 构建 Universal 二进制 bin/darwin/catcursor 以及独立应用 dist/猫猫光标.app 与 zip
+zsh build.sh
+
+# 仅重编插件所需的 Universal 原生伴侣二进制
+zsh build.sh --universal-only
+
+# 无界面自检（验证 7 种萌宠、双模式、7 态联动且不干扰桌面 GUI）
+./bin/darwin/catcursor --self-test --resources ./Resources
+```
+
+### Windows 原生伴侣与独立桌面应用
+
+要求 Visual Studio 2022（含 C++ 桌面开发工具与 Windows SDK）以及 Node.js：
 
 ```powershell
+# 编译原生伴侣 dist\native\CatCursor.exe（追加 quick 可复用已烘焙帧数据）
+Windows\native\build.cmd
+
+# 完整构建并打包独立版 dist\CatCursor-Windows-x64.zip（同时打印 SHA-256）
 .\Windows\build.ps1
 ```
 
-退出正在运行的猫猫光标，在可写目录运行以下命令。程序会模拟约 10 秒的移动、拖动和翻滚，将动画帧数、平均帧率和最短调度间隔写入当前目录的 `benchmark.txt`，不会替换系统指针。
+独立运行说明：
 
-```powershell
-Start-Process .\dist\native\CatCursor.exe -ArgumentList '--benchmark' -Wait
-Get-Content .\benchmark.txt
-```
+- **手动恢复系统指针**：若异常情况下两个同名进程被同时强杀，按 `Win + R` 运行 `main.cpl` 重新应用指针方案，或在程序目录执行 `.\CatCursor.exe --restore`。
+- **性能基准测试**：先退出运行中的程序，执行 `Start-Process .\dist\native\CatCursor.exe -ArgumentList '--benchmark' -Wait`，结果写入当前目录 `benchmark.txt`（不修改系统指针）。
+- **macOS 权限自愈**：若解压后 `bin/darwin/catcursor` 缺失可执行位，插件会自动 `chmod 0755`；若插件目录只读，则自动拷贝至 `$DSH_HOME/.pet-cursor/bin/<version>/catcursor` 并赋予可执行权限后启动。
 
-### macOS 构建
+---
 
-安装 Xcode 或包含 Swift 的命令行工具，在项目根目录运行以下命令。
+## 隐私声明与开源致谢
 
-```sh
-zsh build.sh
-open "dist/猫猫光标.app"
-```
+### 隐私声明
 
-构建脚本使用本机架构，在 `dist/` 中生成应用和压缩包，无需开发者证书。先退出正在运行的猫猫光标，再分别运行以下命令测试指针恢复和模拟拖拽帧率。测试结束后应用会自动退出。
+本项目为纯本地桌面工具：仅在本机实时读取必要的鼠标位置、点击与滚动事件用于绘制动画，**不记录任何鼠标轨迹到磁盘，不包含任何遥测统计或联网上传逻辑**。
 
-```sh
-"dist/猫猫光标.app/Contents/MacOS/CatCursor" --self-test
-"dist/猫猫光标.app/Contents/MacOS/CatCursor" --benchmark-drag
-```
+### 开源致谢
 
-## 更新日志
+本项目基于上游开源项目 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License）演进与扩展，完整保留原作者版权声明（见 [LICENSE](./LICENSE)）。在此基础上新增与完善了以下能力：
 
-### v1.2.0 · Windows 原生版性能大幅提升，macOS 改善远程桌面兼容性
-
-- Windows 改用 C++ 和 Win32，动画上限为 60 FPS。同机连续移动测试中，私有提交内存由 543.1 MiB 降至 9.4 MiB。
-
-- 修复旧版隐藏系统指针时与 UU 远程的冲突。远程操作期间保留系统箭头、猫咪和激光红点，已验证移动、单击和拖拽。
-- 新增「始终保留系统指针」，供无法自动识别的远程工具使用。
-- 新增「低占用模式（60 帧）」，减少动画绘制和指针采样，合并重复拖动事件。暂停时停止刷新。
-
-### v1.1.0 · Windows 版
-
-- 新增 Windows x64 托盘版、指针恢复机制和双平台安装说明。
-
-### v1.0.0 · macOS 首发
-
-- 支持黑猫和橘猫、三档大小、红点定位、拖动毛线球和菜单栏暂停。
+- **7 种内置萌宠**：扩展骨骼与动画绑定并预烘焙全部 7 种角色的多方向帧图集（含金丝熊仓鼠鼓腮帮与灰兔子蹦跳跺脚）。
+- **双模式与 Agent 7 态联动**：新增工作/玩耍双模式状态机及基于 Cordis 事件的多会话优先级追踪器。
+- **DSH 插件化封装**：提供 `cordis.patch.yml`、Host SSE/REST 接口、侧栏左下角快捷面板与主题自适应对比度样式。
+- **跨平台稳健性与兜底**：实现 Windows 嵌套 Job Object 感知与红点浮层降级、异常退出回落 `work` 模式与 `--restore` 自愈、macOS 可执行位自愈，以及非原生环境下的窗口内画布兜底。

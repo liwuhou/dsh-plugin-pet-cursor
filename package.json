@@ -1,0 +1,54 @@
+{
+  "name": "dsh-plugin-pet-cursor",
+  "version": "1.2.0",
+  "description": "Dual-mode desktop companion pet plugin (Work & Play, 7 pets, Agent state sync) for DeepSeek Harness Desktop.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/liwuhou/dsh-plugin-pet-cursor.git"
+  },
+  "main": "./src/host/index.mjs",
+  "exports": {
+    ".": "./src/host/index.mjs",
+    "./client": "./src/client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "dsh": ">=0.2.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "files": [
+    "cordis.patch.yml",
+    "src/host/**",
+    "src/client/**",
+    "Resources/**",
+    "bin/darwin/catcursor",
+    "bin/win32-x64/CatCursor.exe",
+    "LICENSE",
+    "README.md",
+    "README.en.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "pet-cursor",
+    "desktop-pet",
+    "deepseek-harness"
+  ]
+}

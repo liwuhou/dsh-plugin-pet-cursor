@@ -1,0 +1,143 @@
+<p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor icon: a black cat pushing a golden yarn ball"></p>
+<h1 align="center">dsh-plugin-pet-cursor</h1>
+<p align="center">Desktop Pet Cursor for DeepSeek Harness — Dual-Mode (Work & Play), 7 Pets, 7-State Agent Sync</p>
+<p align="center">
+  <a href="./README.md">中文</a> ·
+  <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">Latest Release</a> ·
+  <a href="#installation--usage">Installation & Usage</a> ·
+  <a href="#build-from-source">Build from Source</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
+
+## Installation & Usage
+
+### Compatibility
+
+| Environment | Support | Notes |
+| --- | --- | --- |
+| DeepSeek Harness Desktop `>= 0.2.0` (macOS 14+ Universal `arm64`/`x64`) | Full-screen native + in-window canvas | Uses native companion (`scope: "screen"`) by default |
+| DeepSeek Harness Desktop `>= 0.2.0` (Windows 10/11 `x64`) | Full-screen native + in-window canvas | No WebView2 or .NET required; switches to click-through overlay inside restricted nested Job Objects |
+| macOS `< 14` / Linux / non-x64 Windows / Web | In-window canvas fallback | Disables native full-screen mode and switches smoothly to `scope: "window"` |
+
+### Install
+
+1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.2.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
+2. Install it in DeepSeek Harness Desktop via local plugin import / marketplace, or through the CLI:
+
+```sh
+dsh plugin add ./dsh-plugin-pet-cursor-1.2.0.tgz
+```
+
+### Quick Popover Settings
+
+A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the sidebar with a live status dot. Settings persist in `$DSH_HOME/pet-cursor.json`:
+
+| Setting | Key | Values (Default in bold) | Description |
+| --- | --- | --- | --- |
+| Mode | `mode` | **`work`** / `play` / `paused` | Work companion, Play interactive mode, or Paused (stops rendering and companion process) |
+| Pet character | `coat` | **`black`** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` | Switches between 7 built-in pets and syncs rig + sound bubble |
+| Size | `scale` | `0.55` (Small) / **`0.78` (Medium)** / `1.16` (Large) | Adjusts pet sprite and hitbox scale |
+| Range | `scope` | **`screen`** / `window` | Native full-screen companion (disabled automatically when unsupported) or inside-window canvas |
+| Low power mode | `lowPower` | **`false`** / `true` | Reduces frame rate (for example, `thinking` drops from 45 FPS to 30 FPS) |
+| Keep system pointer | `keepPointer` | **`false`** / `true` | Forces native OS cursor in Play mode for unrecognized remote software |
+| Sound bubble alerts | `soundBubble` | **`true`** / `false` | When off, `waiting_approval` keeps sitting and paw taps without popping the speech bubble |
+
+---
+
+## Highlights
+
+### Dual Modes
+
+| Feature | Work Mode (`work`, default) | Play Mode (`play`) |
+| --- | --- | --- |
+| OS cursor | Restores and keeps native system pointer | Red laser dot cursor by default; hides dot while dragging yarn, restores on release |
+| Interaction | Left-drag to pick up & dangle, click to pet with hearts (acknowledges approval alerts), right-click menu | Laser dot chase, left/middle/right paw taps, left-drag 3D yarn ball, scroll wheel roll, shake spin |
+| Click-through & focus | ~99.9% click-through without stealing focus | Full click-through overlay; underlying apps keep text selection and file drag |
+| Agent sync | Live 7-state reactions when busy; autonomous roaming and 10 FPS sleep when idle | Focuses on cursor play (sits after 1s idle, sleeps after 2.2s) |
+| Remote software | Native pointer always visible | Auto-detects UU Remote / Sunlogin / RustDesk on macOS; manual toggle also available |
+| Safety & recovery | Stops native companion cleanly on pause/exit | Switches to a click-through topmost red-dot overlay under restricted Windows `KILL_ON_JOB_CLOSE` Job Objects; unexpected Play crash downgrades to `work` and triggers `--restore` on Windows |
+
+### 7 Built-in Pets
+
+| ID | Name | Bubble | Highlights |
+| --- | --- | --- | --- |
+| `black` | Black cat | `MEOW!` | Default pet, classic amber-eyed black cat |
+| `orange` | Orange cat | `MEOW!` | Warm striped tabby cat |
+| `dog` | Brown dog | `WOOF!` | Floppy ears, wags tail when picked up |
+| `pug` | Pug | `ARF!` | Curled tail and pug-specific paw/roll clips |
+| `dachshund` | Dachshund | `WOOF!` | Long body and short-legged gait clips |
+| `hamster` | Syrian hamster | `SQUEAK!` | Puffs cheeks while thinking |
+| `rabbit` | Gray rabbit | `THUMP!` | Two-foot hop and foot-thump animations |
+
+### Agent 7-State Mapping (Priority P1 to P7)
+
+`src/host/agent-tracker.mjs` aggregates multi-session events and drives pet animations in Work mode (`Resources/desktop.js` and `Resources/roam.js`):
+
+| Priority | State | Trigger Events | Action & Target FPS |
+| --- | --- | --- | --- |
+| P1 | `waiting_approval` | `approval/asked` or `user-questions/request` | Pet-specific bubble (`sit` if `soundBubble=false`) + alternating paw tap every 10s until petted or resolved (60 FPS) |
+| P2 | `error` | `agent/error` or `turn/end (reason: error)` (3.6s) | `spinFall` dizzy tumble (60 FPS) |
+| P3 | `tool_running` | `tool/call` (ref-counted by `callId`) | Spawns 3D yarn ball and alternates grabbing/tapping (60 FPS) |
+| P4 | `thinking` | `turn/start`, `reasoning-delta`, or running non-streaming turn | `loading` pose; hamster puffs cheeks (45 FPS, 30 FPS in low power) |
+| P5 | `streaming` | `text-delta` chunks (300ms sliding window) | `sit` calm companion pose (20 FPS) |
+| P6 | `completed` | `turn/end (reason: completed)` (2.6s) | `purr360` celebration with hearts (60 FPS) |
+| P7 | `idle` | All sessions idle | Autonomous roaming (`walk`/`run` + `look`/`sit`/`stretch`/`roll`/`lick`), sleeping at 10 FPS after ~45s idle |
+
+---
+
+## Build from Source
+
+### Plugin Tests & Packaging
+
+```sh
+# Run unit tests
+npm test
+# or
+node --test test/*.test.mjs
+
+# Pack tarball (npm pack also works)
+pnpm pack
+
+# Validate archive limits (< 8 MiB compressed, < 64 MiB unpacked, < 100 B paths, no links/lifecycle scripts)
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.2.0.tgz
+```
+
+### macOS Native Companion & Standalone App
+
+Requires macOS 14+ and Xcode / Swift Command Line Tools:
+
+```sh
+zsh build.sh                    # Builds bin/darwin/catcursor + dist/ app and zip
+zsh build.sh --universal-only   # Companion binary only
+./bin/darwin/catcursor --self-test --resources ./Resources
+```
+
+### Windows Native Companion & Standalone App
+
+Requires Visual Studio 2022 (C++ tooling + Windows SDK) and Node.js:
+
+```powershell
+Windows\native\build.cmd        # Outputs dist\native\CatCursor.exe (add "quick" to reuse baked frames)
+.\Windows\build.ps1             # Builds and packages dist\CatCursor-Windows-x64.zip with SHA-256
+```
+
+Standalone notes:
+- Run `.\CatCursor.exe --restore` (or reapply scheme in `main.cpl`) if both processes were force-killed together.
+- Run `Start-Process .\dist\native\CatCursor.exe -ArgumentList '--benchmark' -Wait` to write a 10s frame report to `benchmark.txt`.
+- On macOS, if `bin/darwin/catcursor` loses `+x`, the host auto-heals via `chmod 0755` or copies it to `$DSH_HOME/.pet-cursor/bin/<version>/catcursor` when the plugin directory is read-only.
+
+---
+
+## Privacy & Credits
+
+### Privacy
+
+Everything runs 100% locally. Pointer coordinates, clicks, and scroll events are used solely to render animations in memory — **no trajectories are written to disk and nothing is uploaded**.
+
+### Credits
+
+Built on top of [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) (MIT License), retaining the original copyright notice in [LICENSE](./LICENSE). Key extensions in this repository include:
+- 7 built-in pets with synced rigs and full pre-baked directional strips (including hamster cheek puffs and rabbit hops/thumps).
+- Dual Work/Play modes and 7-state multi-session Agent tracking.
+- DeepSeek Harness plugin integration (`cordis.patch.yml`, Host SSE/REST API, sidebar Quick Popover with adaptive contrast tokens).
+- Windows Job-Object-aware click-through overlay fallback, crash downgrade + `--restore` recovery, macOS execute-bit self-healing, and in-window canvas fallback.
