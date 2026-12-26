@@ -9,6 +9,16 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
+## Preview
+
+<p align="center">
+  <img src="Assets/screenshots/01-popover-panel.png" width="49%" alt="DeepSeek Harness Quick Popover: mode, 7 pets, size, and range settings">
+  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="Work-mode pet companion with sidebar quick entry">
+</p>
+<p align="center">
+  <img src="Assets/screenshots/03-seven-pets.png" width="99%" alt="7 built-in pets: Black, Orange, Dog, Pug, Dachshund, Hamster, Rabbit">
+</p>
+
 ## Installation & Usage
 
 ### Compatibility

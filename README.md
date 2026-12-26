@@ -9,6 +9,16 @@
   <a href="LICENSE">MIT 许可</a>
 </p>
 
+## 预览
+
+<p align="center">
+  <img src="Assets/screenshots/01-popover-panel.png" width="49%" alt="DeepSeek Harness 侧栏快捷面板：模式、7 种萌宠、尺寸与活动范围配置">
+  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="工作模式萌宠伴侣与侧栏快捷入口">
+</p>
+<p align="center">
+  <img src="Assets/screenshots/03-seven-pets.png" width="99%" alt="7 种内置萌宠：黑猫、橘猫、棕小狗、巴哥犬、腊肠犬、金丝熊仓鼠、灰兔子">
+</p>
+
 ## 安装与使用
 
 ### 兼容范围
