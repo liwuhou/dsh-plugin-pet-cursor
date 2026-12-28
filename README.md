@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor 图标：黑猫伸爪推着金色毛线球"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">桌面萌宠 · DeepSeek Harness 双模式桌面伴侣插件（工作 & 玩耍 · 9 种萌宠 · Agent 7 态联动）</p>
+<p align="center">桌面萌宠 · DeepSeek Harness 双模式桌面伴侣插件（营业 & 玩耍 · 9 种萌宠 · Agent 7 态联动）</p>
 <p align="center">
   <a href="./README.en.md">English</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">下载最新版</a> ·
@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="Assets/screenshots/01-popover-panel.png" width="49%" alt="DeepSeek Harness 侧栏快捷面板：模式、9 种萌宠（3×3 九宫格）、尺寸与活动范围配置">
-  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="工作模式萌宠伴侣与侧栏快捷入口">
+  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="营业模式萌宠伴侣与侧栏快捷入口">
 </p>
 <p align="center">
   <img src="Assets/screenshots/03-nine-pets.png" width="99%" alt="9 种内置萌宠：黑猫、橘猫、棕小狗、巴哥犬、腊肠犬、金丝熊仓鼠、灰兔子、美短·可乐、英短·元宝">
@@ -31,11 +31,11 @@
 
 ### 安装插件
 
-1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.3.0.tgz`）。
+1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.3.1.tgz`）。
 2. 在 DeepSeek Harness Desktop 中通过本地插件安装 / 插件市场导入该 `.tgz`，或使用 CLI 安装：
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.3.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.3.1.tgz
 ```
 
 ### 客户端快捷面板说明
@@ -44,7 +44,7 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.3.0.tgz
 
 | 配置项 | 键名 | 可选值与默认值 | 说明 |
 | --- | --- | --- | --- |
-| 模式 | `mode` | **`work`（默认）** / `play` / `paused` | 工作模式（默认）、玩耍模式、暂停（停止绘制与原生伴侣） |
+| 模式 | `mode` | **`work`（默认）** / `play` / `paused` | 营业模式（默认）、玩耍模式、暂停（停止绘制与原生伴侣） |
 | 宠物角色 | `coat` | **`black`（默认）** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` | 9 种内置萌宠（3×3 九宫格），切换后同步骨骼与叫声气泡 |
 | 尺寸 | `scale` | `0.55`（小） / **`0.78`（中，默认）** / `1.16`（大） | 控制宠物与互动区域缩放 |
 | 活动范围 | `scope` | **`screen`（全屏原生，默认）** / `window`（仅客户端窗口内） | 当前平台不支持原生伴侣时自动禁用 `screen` 并回落到 `window` |
@@ -58,7 +58,7 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.3.0.tgz
 
 ### 双模式对比
 
-| 特性 | 工作模式（`work`，默认） | 玩耍模式（`play`） |
+| 特性 | 营业模式（`work`，默认） | 玩耍模式（`play`） |
 | --- | --- | --- |
 | 系统指针 | 始终恢复/保留系统原生指针 | 默认红点激光笔光标；拖动推球时暂隐红点，松手立即恢复 |
 | 互动方式 | 左键拎起悬空拖拽、单击撸宠冒爱心（同时确认审批提醒）、右键打开菜单 | 追逐红点、左/中/右键拍爪、按住左键推 3D 毛线球、滚轮翻滚、快速晃动转圈 |
@@ -79,11 +79,11 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.3.0.tgz
 | `hamster` | 金丝熊仓鼠 | `SQUEAK!` | 思考时鼓腮帮，圆润萌态 |
 | `rabbit` | 灰兔子 | `THUMP!` | 双脚蹦跳与跺脚拍爪 |
 | `cola` | 美短·可乐 | `MEOW!` | 修长银虎斑、浅豆绿眼、黑框砖粉鼻、经典蝴蝶漩涡斑 |
-| `yuanbao` | 英短·元宝 | `MEOW!` | 圆腮大肚丝绒蓝灰、金铜琥珀眼；专属懒猫双模引擎（工作模式 5% 小跑 + 高频随地躺倒/翻肚皮 + 16s 秒睡 150~260s；玩耍模式只走不跑 + 追走 5~9s 累瘫躺平休息 3.5~6s 后起身） |
+| `yuanbao` | 英短·元宝 | `MEOW!` | 圆腮大肚丝绒蓝灰、金铜琥珀眼；专属懒猫双模引擎（营业模式 5% 小跑 + 高频随地躺倒/翻肚皮 + 16s 秒睡 150~260s；玩耍模式只走不跑 + 追走 5~9s 累瘫躺平休息 3.5~6s 后起身） |
 
 ### Agent 7 态联动映射（按优先级 P1 → P7）
 
-宿主通过 `src/host/agent-tracker.mjs` 聚合多会话事件，工作模式下实时驱动萌宠动作（`Resources/desktop.js` 与 `Resources/roam.js`）：
+宿主通过 `src/host/agent-tracker.mjs` 聚合多会话事件，营业模式下实时驱动萌宠动作（`Resources/desktop.js` 与 `Resources/roam.js`）：
 
 | 优先级 | 状态 | 触发事件 | 萌宠动作与目标帧率 |
 | --- | --- | --- | --- |
@@ -113,7 +113,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # 校验包体积（< 8 MiB 压缩 / < 64 MiB 解压）、路径长度（< 100 B）、无软硬链接及禁用生命周期脚本
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.1.tgz
 ```
 
 ### macOS 原生伴侣与独立桌面应用
@@ -162,6 +162,6 @@ Windows\native\build.cmd
 本项目基于上游开源项目 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License）演进与扩展，完整保留原作者版权声明（见 [LICENSE](./LICENSE)）。在此基础上新增与完善了以下能力：
 
 - **9 种内置萌宠**：扩展骨骼与动画绑定并预烘焙全部 9 种角色的多方向帧图集（含金丝熊仓鼠鼓腮帮、灰兔子蹦跳跺脚、美短·可乐及带专属懒猫双模性格的英短·元宝）。
-- **双模式与 Agent 7 态联动**：新增工作/玩耍双模式状态机及基于 Cordis 事件的多会话优先级追踪器。
+- **双模式与 Agent 7 态联动**：新增营业/玩耍双模式状态机及基于 Cordis 事件的多会话优先级追踪器。
 - **DSH 插件化封装**：提供 `cordis.patch.yml`、Host SSE/REST 接口、侧栏左下角快捷面板与主题自适应对比度样式。
 - **跨平台稳健性与兜底**：实现 Windows 嵌套 Job Object 感知与红点浮层降级、异常退出回落 `work` 模式与 `--restore` 自愈、macOS 可执行位自愈，以及非原生环境下的窗口内画布兜底。

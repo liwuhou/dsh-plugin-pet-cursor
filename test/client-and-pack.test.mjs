@@ -373,6 +373,8 @@ test('client.js registration contract, locale parity (9 pets & 7 states), and CS
     assert.ok(mod.zh[`status.${st}`], `missing zh status.${st}`)
     assert.ok(mod.en[`status.${st}`], `missing en status.${st}`)
   }
+  assert.equal(mod.zh['mode.work'], '营业模式')
+  assert.equal(mod.en['mode.work'], 'On Duty')
   assert.ok(mod.zh['fallback.macosBelow14'])
   assert.ok(mod.en['fallback.macosBelow14'])
 
@@ -479,6 +481,100 @@ test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scop
   const notice = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-fallback-notice')
   assert.ok(notice)
   assert.ok(notice.children.includes('fallback.macosBelow14'))
+})
+
+test('v1.3.1 On Duty / 营业模式 display label keeps underlying work keys and aligns version 1.3.1 across manifests', () => {
+  const { React } = createFakeReact()
+  let registered = null
+  const clientSandbox = {
+    window: null,
+    document: createMockDocument(),
+    globalThis: null,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => new Response('', { status: 503 }),
+    AbortController,
+    TextDecoder,
+    URL,
+  }
+  clientSandbox.window = clientSandbox
+  clientSandbox.globalThis = clientSandbox
+  clientSandbox.window.__ModuleLoader__ = { load(def) { registered = def } }
+  vm.createContext(clientSandbox)
+  vm.runInContext(fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'client', 'client.js'), 'utf8'), clientSandbox)
+  const clientMod = registered.factory((spec) => {
+    if (spec === 'react') return React
+    throw new Error(`unexpected require: ${spec}`)
+  })
+
+  assert.equal(clientMod.zh['mode.work'], '营业模式')
+  assert.equal(clientMod.en['mode.work'], 'On Duty')
+  assert.equal(clientMod.createStore().getSnapshot().config.mode, 'work')
+
+  const popSandbox = { globalThis: null, module: { exports: {} } }
+  popSandbox.globalThis = popSandbox
+  vm.createContext(popSandbox)
+  vm.runInContext(
+    fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'client', 'quick-popover.js'), 'utf8'),
+    popSandbox
+  )
+  assert.equal(popSandbox.module.exports.MODE_OPTIONS.includes('work'), true)
+  const { QuickPopoverPanel } = popSandbox.module.exports.createQuickPopover({ React, ReactDOM: null })
+
+  for (const [dict, expectedLabel] of [[clientMod.zh, '营业模式'], [clientMod.en, 'On Duty']]) {
+    const emitted = []
+    const tree = QuickPopoverPanel({
+      t: (k) => dict[k] ?? k,
+      dialogId: 'd-label',
+      busy: false,
+      error: false,
+      snapshot: {
+        config: { mode: 'play', scope: 'screen', coat: 'black', scale: 0.78, lowPower: false, keepPointer: false, soundBubble: true },
+        agentState: { state: 'idle' },
+        nativeSupported: true,
+        fallbackReason: null,
+      },
+      onClose() {},
+      onPatch(p) { emitted.push(p) },
+    })
+    const nodes = collectNodes(tree)
+    const workBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-mode-work')
+    assert.ok(workBtn, 'missing pet-cursor-mode-work button')
+    assert.equal(workBtn.children.join(''), expectedLabel)
+    workBtn.props.onClick()
+    assert.deepEqual(JSON.parse(JSON.stringify(emitted)), [{ mode: 'work' }])
+  }
+
+  const swiftSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'main.swift'), 'utf8')
+  assert.ok(swiftSrc.includes('addItem("营业模式（联动 Agent）"'))
+  assert.equal(swiftSrc.includes('\u5de5\u4f5c\u6a21\u5f0f'), false)
+  assert.match(swiftSrc, /enum CompanionMode: String\s*\{\s*case work/)
+
+  const cppSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'main.cpp'), 'utf8')
+  assert.ok(cppSrc.includes('L"桌面萌宠 · 营业模式"'))
+  assert.ok(cppSrc.includes('L"桌面萌宠 · 玩耍模式"'))
+  assert.ok(cppSrc.includes('L"桌面萌宠 · 已暂停"'))
+  assert.ok(cppSrc.includes('L"营业模式（联动 Agent）"'))
+  assert.equal(cppSrc.includes('\u5de5\u4f5c\u6a21\u5f0f'), false)
+  assert.ok(cppSrc.includes('enum class Mode { Work, Play, Paused };'))
+  assert.ok(cppSrc.includes('if (s == "work")'))
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.version, '1.3.1')
+  const plist = fs.readFileSync(path.join(PACKAGE_ROOT, 'Info.plist'), 'utf8')
+  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.3\.1<\/string>/)
+  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>4<\/string>/)
+  const rc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'app.rc'), 'utf8')
+  assert.ok(rc.includes('FILEVERSION 1,3,1,0'))
+  assert.ok(rc.includes('PRODUCTVERSION 1,3,1,0'))
+  assert.ok(rc.includes('VALUE "FileVersion", "1.3.1"'))
+  assert.ok(rc.includes('VALUE "ProductVersion", "1.3.1"'))
+  const hostSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'index.mjs'), 'utf8')
+  assert.equal(hostSrc.includes('1.3' + '.0'), false)
+  assert.ok(hostSrc.includes("'1.3.1'"))
+  const ncSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'native-companion.mjs'), 'utf8')
+  assert.equal(ncSrc.includes('1.3' + '.0'), false)
+  assert.ok(ncSrc.includes("version = '1.3.1'"))
 })
 
 test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 9 coats and supports drag/pet/play/pause', async () => {
@@ -591,7 +687,7 @@ test('scripts/verify-pack.mjs passes valid tgz and rejects >8MiB, >64MiB, >=100B
   try {
     const validPath = path.join(dir, 'valid.tgz')
     fs.writeFileSync(validPath, buildSyntheticTgz([
-      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.3.0', scripts: { test: 'node --test' } }) },
+      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.3.1', scripts: { test: 'node --test' } }) },
       { path: 'package/cordis.patch.yml', data: '- insert:\n    - id: dsh-plugin-pet-cursor\n      name: dsh-plugin-pet-cursor\n' },
     ]))
     const okRes = verifyTarball(validPath)

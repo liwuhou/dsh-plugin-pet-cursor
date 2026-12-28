@@ -1549,7 +1549,7 @@ struct App {
             }
             pet.ensureWorkPosition();
             pet.resetPlayPacer();
-            updateTrayTip(L"猫猫光标 · 工作模式");
+            updateTrayTip(L"桌面萌宠 · 营业模式");
             dirty = true;
         } else if (mode == Mode::Play) {
             if (catPressed || catDragging) {
@@ -1569,7 +1569,7 @@ struct App {
             }
             pet.screen = nullptr;
             if (!benchmark) laser.set(alwaysKeep ? 0 : (pet.drag ? 2 : 1));
-            updateTrayTip(L"猫猫光标 · 玩耍模式");
+            updateTrayTip(L"桌面萌宠 · 玩耍模式");
             dirty = true;
         } else {
             if (catPressed || catDragging) {
@@ -1586,7 +1586,7 @@ struct App {
             pet.cat.hide();
             pet.yarn.hide();
             if (timer) CancelWaitableTimer(timer);
-            updateTrayTip(L"猫猫光标 · 已暂停");
+            updateTrayTip(L"桌面萌宠 · 已暂停");
         }
     }
 
@@ -1613,7 +1613,7 @@ struct App {
         auto add = [&](UINT id, const wchar_t* name, bool on = false) {
             AppendMenu(m, MF_STRING | (on ? MF_CHECKED : 0), id, name);
         };
-        add(200, L"工作模式（联动 Agent）", mode == Mode::Work);
+        add(200, L"营业模式（联动 Agent）", mode == Mode::Work);
         add(201, L"玩耍模式（激光逗猫）", mode == Mode::Play);
         add(202, L"暂停", mode == Mode::Paused);
         AppendMenu(m, MF_SEPARATOR, 0, nullptr);

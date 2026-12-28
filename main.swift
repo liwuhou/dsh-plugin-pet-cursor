@@ -777,7 +777,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       i.state = checked ? .on : .off
     }
 
-    addItem("工作模式（联动 Agent）", #selector(selectMode(_:)), 0, mode == .work)
+    addItem("营业模式（联动 Agent）", #selector(selectMode(_:)), 0, mode == .work)
     addItem("玩耍模式（激光逗猫）", #selector(selectMode(_:)), 1, mode == .play)
     addItem("暂停", #selector(selectMode(_:)), 2, mode == .paused)
     m.addItem(.separator())

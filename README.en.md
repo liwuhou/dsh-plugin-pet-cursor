@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor icon: a black cat pushing a golden yarn ball"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">Desktop Pet Cursor for DeepSeek Harness — Dual-Mode (Work & Play), 9 Pets, 7-State Agent Sync</p>
+<p align="center">Desktop Pet Cursor for DeepSeek Harness — Dual-Mode (On Duty & Play), 9 Pets, 7-State Agent Sync</p>
 <p align="center">
   <a href="./README.md">中文</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">Latest Release</a> ·
@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="Assets/screenshots/01-popover-panel.png" width="49%" alt="DeepSeek Harness Quick Popover: mode, 9 pets (3×3 grid), size, and range settings">
-  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="Work-mode pet companion with sidebar quick entry">
+  <img src="Assets/screenshots/02-pet-companion.png" width="49%" alt="On Duty mode pet companion with sidebar quick entry">
 </p>
 <p align="center">
   <img src="Assets/screenshots/03-nine-pets.png" width="99%" alt="9 built-in pets: Black, Orange, Dog, Pug, Dachshund, Hamster, Rabbit, Cola, Yuanbao">
@@ -31,11 +31,11 @@
 
 ### Install
 
-1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.3.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
+1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.3.1.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
 2. Install it in DeepSeek Harness Desktop via local plugin import / marketplace, or through the CLI:
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.3.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.3.1.tgz
 ```
 
 ### Quick Popover Settings
@@ -44,7 +44,7 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the sid
 
 | Setting | Key | Values (Default in bold) | Description |
 | --- | --- | --- | --- |
-| Mode | `mode` | **`work`** / `play` / `paused` | Work companion, Play interactive mode, or Paused (stops rendering and companion process) |
+| Mode | `mode` | **`work`** / `play` / `paused` | On Duty companion, Play interactive mode, or Paused (stops rendering and companion process) |
 | Pet character | `coat` | **`black`** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` | Switches between 9 built-in pets (3×3 grid) and syncs rig + sound bubble |
 | Size | `scale` | `0.55` (Small) / **`0.78` (Medium)** / `1.16` (Large) | Adjusts pet sprite and hitbox scale |
 | Range | `scope` | **`screen`** / `window` | Native full-screen companion (disabled automatically when unsupported) or inside-window canvas |
@@ -58,7 +58,7 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the sid
 
 ### Dual Modes
 
-| Feature | Work Mode (`work`, default) | Play Mode (`play`) |
+| Feature | On Duty Mode (`work`, default) | Play Mode (`play`) |
 | --- | --- | --- |
 | OS cursor | Restores and keeps native system pointer | Red laser dot cursor by default; hides dot while dragging yarn, restores on release |
 | Interaction | Left-drag to pick up & dangle, click to pet with hearts (acknowledges approval alerts), right-click menu | Laser dot chase, left/middle/right paw taps, left-drag 3D yarn ball, scroll wheel roll, shake spin |
@@ -79,11 +79,11 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the sid
 | `hamster` | Syrian hamster | `SQUEAK!` | Puffs cheeks while thinking |
 | `rabbit` | Gray rabbit | `THUMP!` | Two-foot hop and foot-thump animations |
 | `cola` | Silver Tabby (Cola) | `MEOW!` | Slender silver tabby with classic bullseye blotches, sage-green eyes, and black-outlined brick nose |
-| `yuanbao` | British Blue (Yuanbao) | `MEOW!` | Plush chubby British Blue with amber eyes and lazy dual-mode behavior (Work: 5% run, frequent `lieDown`/`roll` pauses, 16s sleep after idle for 150-260s; Play: walk-only chase with 5-9s stamina followed by 3.5-6s lie-down rest and wake) |
+| `yuanbao` | British Blue (Yuanbao) | `MEOW!` | Plush chubby British Blue with amber eyes and lazy dual-mode behavior (On Duty: 5% run, frequent `lieDown`/`roll` pauses, 16s sleep after idle for 150-260s; Play: walk-only chase with 5-9s stamina followed by 3.5-6s lie-down rest and wake) |
 
 ### Agent 7-State Mapping (Priority P1 to P7)
 
-`src/host/agent-tracker.mjs` aggregates multi-session events and drives pet animations in Work mode (`Resources/desktop.js` and `Resources/roam.js`):
+`src/host/agent-tracker.mjs` aggregates multi-session events and drives pet animations in On Duty mode (`Resources/desktop.js` and `Resources/roam.js`):
 
 | Priority | State | Trigger Events | Action & Target FPS |
 | --- | --- | --- | --- |
@@ -111,7 +111,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # Validate archive limits (< 8 MiB compressed, < 64 MiB unpacked, < 100 B paths, no links/lifecycle scripts)
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.1.tgz
 ```
 
 ### macOS Native Companion & Standalone App
@@ -150,6 +150,6 @@ Everything runs 100% locally. Pointer coordinates, clicks, and scroll events are
 
 Built on top of [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) (MIT License), retaining the original copyright notice in [LICENSE](./LICENSE). Key extensions in this repository include:
 - 9 built-in pets with synced rigs and full pre-baked directional strips (including hamster cheek puffs, rabbit hops/thumps, Silver Tabby Cola, and lazy dual-mode British Blue Yuanbao).
-- Dual Work/Play modes and 7-state multi-session Agent tracking.
+- Dual On Duty/Play modes and 7-state multi-session Agent tracking.
 - DeepSeek Harness plugin integration (`cordis.patch.yml`, Host SSE/REST API, sidebar Quick Popover with adaptive contrast tokens).
 - Windows Job-Object-aware click-through overlay fallback, crash downgrade + `--restore` recovery, macOS execute-bit self-healing, and in-window canvas fallback.

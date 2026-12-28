@@ -178,7 +178,7 @@ test('0o755 strip self-heal: writable dir chmod recovery spawns headless compani
     const companion = createNativeCompanion({
       packageRoot: pkgRoot,
       dshHome,
-      version: '1.3.0',
+      version: '1.3.1',
       extraArgs: ['--headless'],
       onReady: (msg) => ready.push(msg),
     })
@@ -222,10 +222,10 @@ test('0o755 strip self-heal: read-only dir copies binary to $DSH_HOME/.pet-curso
       },
     }
 
-    const expectedFallback = path.join(dshHome, '.pet-cursor', 'bin', '1.3.0', 'catcursor')
+    const expectedFallback = path.join(dshHome, '.pet-cursor', 'bin', '1.3.1', 'catcursor')
     const healResult = ensureExecutableBinary(roBin, {
       dshHome,
-      version: '1.3.0',
+      version: '1.3.1',
       fsImpl: roFs,
     })
     assert.equal(healResult.copied, true)
@@ -238,7 +238,7 @@ test('0o755 strip self-heal: read-only dir copies binary to $DSH_HOME/.pet-curso
     const companion = createNativeCompanion({
       packageRoot: pkgRoot,
       dshHome,
-      version: '1.3.0',
+      version: '1.3.1',
       extraArgs: ['--headless'],
       fsImpl: roFs,
       onReady: (msg) => ready.push(msg),

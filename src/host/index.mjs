@@ -50,9 +50,9 @@ function readPackageVersion() {
   try {
     const raw = fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')
     const parsed = JSON.parse(raw)
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.3.0'
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.3.1'
   } catch {
-    return '1.3.0'
+    return '1.3.1'
   }
 }
 
