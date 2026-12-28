@@ -197,12 +197,23 @@ final class CatInteractionView: NSView {
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+  private func screenPoint(for event: NSEvent) -> NSPoint {
+    if owner?.headlessMode == true, let win = event.window ?? window {
+      return win.convertPoint(toScreen: event.locationInWindow)
+    }
+    return NSEvent.mouseLocation
+  }
+
   override func hitTest(_ point: NSPoint) -> NSView? {
     guard let owner, owner.mode == .work else { return nil }
     guard let window else { return nil }
-    let winPoint = convert(point, from: superview)
+    if owner.isPressingCat || owner.isDraggingCat {
+      return self
+    }
+    let localPoint = convert(point, from: superview)
+    let winPoint = convert(localPoint, to: nil)
     let screenPoint = window.convertPoint(toScreen: winPoint)
-    if owner.isDraggingCat || owner.isPointOverCat(screenPoint) {
+    if owner.isPointOverCat(screenPoint) {
       return self
     }
     return nil
@@ -214,13 +225,14 @@ final class CatInteractionView: NSView {
       NSMenu.popUpContextMenu(owner.buildMenu(), with: event, for: self)
       return
     }
-    downScreenPoint = NSEvent.mouseLocation
+    downScreenPoint = screenPoint(for: event)
     didDrag = false
+    owner.isPressingCat = true
   }
 
   override func mouseDragged(with event: NSEvent) {
     guard let owner, owner.mode == .work, let start = downScreenPoint else { return }
-    let current = NSEvent.mouseLocation
+    let current = screenPoint(for: event)
     if !didDrag && hypot(current.x - start.x, current.y - start.y) >= 3 {
       didDrag = true
       owner.startCatDrag(at: start)
@@ -232,7 +244,7 @@ final class CatInteractionView: NSView {
 
   override func mouseUp(with event: NSEvent) {
     guard let owner, owner.mode == .work else { return }
-    let current = NSEvent.mouseLocation
+    let current = screenPoint(for: event)
     if didDrag {
       owner.finishCatDrag(at: current)
     } else if downScreenPoint != nil {
@@ -240,6 +252,21 @@ final class CatInteractionView: NSView {
     }
     downScreenPoint = nil
     didDrag = false
+    owner.isPressingCat = false
+  }
+
+  func cancelActiveInteraction(finishAt screenPoint: NSPoint?) {
+    if let owner, didDrag, let pt = screenPoint {
+      downScreenPoint = nil
+      didDrag = false
+      owner.finishCatDrag(at: pt)
+      return
+    }
+    downScreenPoint = nil
+    didDrag = false
+    owner?.isPressingCat = false
+    owner?.isDraggingCat = false
+    owner?.syncWorkHitPanel()
   }
 
   override func rightMouseDown(with event: NSEvent) {
@@ -274,6 +301,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var statusItem: NSStatusItem?
   let dot = overlay(NSRect(x: 0, y: 0, width: 24, height: 24), level: 0)
   let panel = overlay(.zero, level: -1)
+  let hitPanel = overlay(.zero, level: -1)
   let interactionView = CatInteractionView(frame: .zero)
   let web: WKWebView = {
     let config = WKWebViewConfiguration()
@@ -323,7 +351,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var previous: NSPoint?
   var pressOrigin: NSPoint?
   var dragging = false
+  var isPressingCat = false
   var isDraggingCat = false
+  var catJsX: Double?
+  var catJsY: Double?
   var catScreenX: Double = -1e9
   var catScreenY: Double = -1e9
   var latestAgentPayload: [String: Any] = ["state": "idle"]
@@ -462,14 +493,15 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     web.setValue(false, forKey: "drawsBackground")
     web.configuration.userContentController.add(self, name: "status")
     web.navigationDelegate = self
+    container.addSubview(web)
+    panel.contentView = container
+    panel.ignoresMouseEvents = true
 
     interactionView.owner = self
-    interactionView.frame = container.bounds
+    interactionView.frame = .zero
     interactionView.autoresizingMask = [.width, .height]
-
-    container.addSubview(web)
-    container.addSubview(interactionView)
-    panel.contentView = container
+    hitPanel.contentView = interactionView
+    hitPanel.ignoresMouseEvents = true
     dot.contentView = Laser(frame: dot.contentView!.bounds)
 
     if !headlessMode {
@@ -495,14 +527,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         .otherMouseDown, .scrollWheel,
       ]
       if let global = NSEvent.addGlobalMonitorForEvents(
-        matching: mask, handler: { [weak self] e in self?.handleGlobalEvent(e) })
+        matching: mask, handler: { [weak self] e in self?.handleGlobalEvent(e, isGlobal: true) })
       {
         monitors.append(global)
       }
       if let local = NSEvent.addLocalMonitorForEvents(
         matching: mask,
         handler: { [weak self] e in
-          self?.handleGlobalEvent(e)
+          self?.handleGlobalEvent(e, isGlobal: false)
           return e
         })
       {
@@ -646,6 +678,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     previous = nil
     configureRate()
     applyModeVisuals()
+    syncWorkHitPanel()
     syncConfigToJS()
     if mode == .work && ready {
       callJS("setAgentState", latestAgentPayload)
@@ -679,6 +712,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   }
 
   func applyModeVisuals() {
+    panel.ignoresMouseEvents = true
     switch mode {
     case .work:
       releaseCursor()
@@ -690,11 +724,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
           syncViewportToJS(frame)
         }
         panel.orderFrontRegardless()
-        updateWorkHitTest(NSEvent.mouseLocation)
       }
+      syncWorkHitPanel()
     case .play:
-      panel.ignoresMouseEvents = true
-      isDraggingCat = false
+      interactionView.cancelActiveInteraction(finishAt: nil)
+      hitPanel.ignoresMouseEvents = true
+      hitPanel.orderOut(nil)
       if !headlessMode {
         timer?.isPaused = false
         if let frame = screen ?? NSScreen.main?.frame {
@@ -707,8 +742,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       releaseCursor()
       dot.orderOut(nil)
       panel.orderOut(nil)
-      panel.ignoresMouseEvents = true
-      isDraggingCat = false
+      interactionView.cancelActiveInteraction(finishAt: nil)
+      hitPanel.ignoresMouseEvents = true
+      hitPanel.orderOut(nil)
       dragging = false
       pressOrigin = nil
       previous = nil
@@ -721,12 +757,55 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     return hypot(pt.x - catScreenX, pt.y - catScreenY) <= 44.0 * scale + 1e-6
   }
 
-  func updateWorkHitTest(_ screenPoint: NSPoint) {
-    guard mode == .work, !headlessMode else { return }
-    let hit = isDraggingCat || isPointOverCat(screenPoint)
-    if panel.ignoresMouseEvents == hit {
-      panel.ignoresMouseEvents = !hit
+  func hitPanelRect() -> NSRect? {
+    guard catScreenX > -1e8 && catScreenY > -1e8 else { return nil }
+    let r = ceil(44.0 * scale)
+    return NSRect(x: floor(catScreenX - r), y: floor(catScreenY - r), width: r * 2, height: r * 2)
+  }
+
+  func syncWorkHitPanel() {
+    panel.ignoresMouseEvents = true
+    guard mode == .work else {
+      hitPanel.ignoresMouseEvents = true
+      hitPanel.orderOut(nil)
+      return
     }
+    if isPressingCat || isDraggingCat {
+      hitPanel.ignoresMouseEvents = false
+      return
+    }
+    guard let rect = hitPanelRect() else {
+      hitPanel.ignoresMouseEvents = true
+      hitPanel.orderOut(nil)
+      return
+    }
+    hitPanel.setFrame(rect, display: false)
+    hitPanel.ignoresMouseEvents = false
+    if !headlessMode {
+      if panel.isVisible {
+        hitPanel.order(.above, relativeTo: panel.windowNumber)
+      } else {
+        hitPanel.orderFrontRegardless()
+      }
+    }
+  }
+
+  func recomputeCatScreenFromJS() {
+    guard let jx = catJsX, let jy = catJsY else {
+      syncWorkHitPanel()
+      return
+    }
+    let frame = screen ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+    catScreenX = frame.minX + jx
+    catScreenY = frame.maxY - jy
+    syncWorkHitPanel()
+  }
+
+  func applyScreenLayout(_ frame: NSRect) {
+    screen = frame
+    panel.setFrame(frame, display: !headlessMode)
+    syncViewportToJS(frame)
+    recomputeCatScreenFromJS()
   }
 
   func screenFrame(for pt: NSPoint) -> NSRect {
@@ -746,7 +825,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
   func startCatDrag(at pt: NSPoint) {
     isDraggingCat = true
-    panel.ignoresMouseEvents = false
+    panel.ignoresMouseEvents = true
     let frame = ensurePanelOnScreen(for: pt)
     web.evaluateJavaScript("beginCatDrag(\(pt.x - frame.minX),\(frame.maxY - pt.y))")
   }
@@ -760,7 +839,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let frame = ensurePanelOnScreen(for: pt)
     web.evaluateJavaScript("endCatDrag(\(pt.x - frame.minX),\(frame.maxY - pt.y))")
     isDraggingCat = false
-    updateWorkHitTest(pt)
+    isPressingCat = false
+    catScreenX = pt.x
+    catScreenY = pt.y
+    catJsX = pt.x - frame.minX
+    catJsY = frame.maxY - pt.y
+    syncWorkHitPanel()
   }
 
   func triggerPetCat() {
@@ -847,10 +931,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     dot.orderOut(nil)
     panel.orderOut(nil)
     panel.ignoresMouseEvents = true
+    interactionView.cancelActiveInteraction(finishAt: nil)
+    hitPanel.orderOut(nil)
+    hitPanel.ignoresMouseEvents = true
     previous = nil
     pressOrigin = nil
     dragging = false
-    isDraggingCat = false
     if ready { web.evaluateJavaScript("stopCat()") }
   }
 
@@ -866,16 +952,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     previous = nil
     if mode == .work && !headlessMode {
       let frame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-      screen = frame
-      panel.setFrame(frame, display: true)
-      syncViewportToJS(frame)
+      applyScreenLayout(frame)
     }
   }
 
-  func handleGlobalEvent(_ e: NSEvent) {
+  func handleGlobalEvent(_ e: NSEvent, isGlobal: Bool = false) {
     if mode == .work {
-      if e.type == .mouseMoved || e.type == .leftMouseDragged {
-        updateWorkHitTest(NSEvent.mouseLocation)
+      if isGlobal && e.type == .leftMouseUp && (isPressingCat || isDraggingCat) {
+        interactionView.cancelActiveInteraction(finishAt: NSEvent.mouseLocation)
       }
       return
     }
@@ -967,12 +1051,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       switch type {
       case "pos":
         if let jx = dict["x"] as? Double, let jy = dict["y"] as? Double {
-          let frame = screen ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-          catScreenX = frame.minX + jx
-          catScreenY = frame.maxY - jy
-          if mode == .work && !headlessMode {
-            updateWorkHitTest(NSEvent.mouseLocation)
-          }
+          catJsX = jx
+          catJsY = jy
+          recomputeCatScreenFromJS()
         }
       case "ack_alert":
         lastAckSeq = dict["seq"]
@@ -1050,10 +1131,77 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     check("accessoryPolicy", NSApp.activationPolicy() == .accessory)
     check(
       "noGuiInterference",
-      !panel.isVisible && !dot.isVisible && !isCursorHidden(),
-      "visibleOverlay=\(panel.isVisible) laserVisible=\(dot.isVisible) cursorHidden=\(isCursorHidden())"
+      !panel.isVisible && !hitPanel.isVisible && !dot.isVisible && !isCursorHidden(),
+      "visibleOverlay=\(panel.isVisible) hitPanelVisible=\(hitPanel.isVisible) laserVisible=\(dot.isVisible) cursorHidden=\(isCursorHidden())"
     )
     check("remoteDetectUU", RemoteInput.isRemote("UURemoteServer") && !RemoteInput.isRemote("Finder"))
+
+    // Bug #1233 regression checks: dedicated hitPanel, display resize sync, fast-exit drag capture
+    mode = .work
+    coat = "cola"
+    scale = 1.16
+    lowPower = true
+    isPressingCat = false
+    isDraggingCat = false
+    screen = NSRect(x: 0, y: 0, width: 2560, height: 1440)
+    catJsX = 800
+    catJsY = 600
+    recomputeCatScreenFromJS()
+    let hitArchOk =
+      panel.ignoresMouseEvents
+      && !hitPanel.ignoresMouseEvents
+      && abs(catScreenX - 800) < 0.5
+      && abs(catScreenY - 840) < 0.5
+      && hitPanel.frame == NSRect(x: 748, y: 788, width: 104, height: 104)
+    check(
+      "workHitPanelArchitecture",
+      hitArchOk,
+      "panelIgnore=\(panel.ignoresMouseEvents) hitIgnore=\(hitPanel.ignoresMouseEvents) cat=(\(catScreenX),\(catScreenY)) hitFrame=\(hitPanel.frame)"
+    )
+
+    applyScreenLayout(NSRect(x: 0, y: 0, width: 1920, height: 1080))
+    let resizeOk =
+      abs(catScreenX - 800) < 0.5
+      && abs(catScreenY - 480) < 0.5
+      && hitPanel.frame == NSRect(x: 748, y: 428, width: 104, height: 104)
+      && panel.ignoresMouseEvents
+      && !hitPanel.ignoresMouseEvents
+    check(
+      "workDisplayResizeSync",
+      resizeOk,
+      "cat=(\(catScreenX),\(catScreenY)) hitFrame=\(hitPanel.frame)"
+    )
+
+    let evDown = NSEvent.mouseEvent(
+      with: .leftMouseDown, location: NSPoint(x: 52, y: 52), modifierFlags: [], timestamp: 1.0,
+      windowNumber: hitPanel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    let evDrag1 = NSEvent.mouseEvent(
+      with: .leftMouseDragged, location: NSPoint(x: 180, y: 90), modifierFlags: [], timestamp: 1.02,
+      windowNumber: hitPanel.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!
+    let evDrag2 = NSEvent.mouseEvent(
+      with: .leftMouseDragged, location: NSPoint(x: 220, y: 110), modifierFlags: [], timestamp: 1.04,
+      windowNumber: hitPanel.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
+    let evUp = NSEvent.mouseEvent(
+      with: .leftMouseUp, location: NSPoint(x: 220, y: 110), modifierFlags: [], timestamp: 1.06,
+      windowNumber: hitPanel.windowNumber, context: nil, eventNumber: 4, clickCount: 1, pressure: 0)!
+    let hitBeforeDown = interactionView.hitTest(NSPoint(x: 52, y: 52)) === interactionView
+    interactionView.mouseDown(with: evDown)
+    let pressingOnDown = isPressingCat
+    handleGlobalEvent(evDrag1, isGlobal: true)
+    let stillPressingAfterGlobalDrag = isPressingCat && !hitPanel.ignoresMouseEvents && panel.ignoresMouseEvents
+    interactionView.mouseDragged(with: evDrag1)
+    let draggingAfterFastExit = isDraggingCat && panel.ignoresMouseEvents && !hitPanel.ignoresMouseEvents
+    interactionView.mouseDragged(with: evDrag2)
+    let frameUnchangedMidDrag = hitPanel.frame == NSRect(x: 748, y: 428, width: 104, height: 104)
+    interactionView.mouseUp(with: evUp)
+    let dropScreen = NSPoint(x: 748 + 220, y: 428 + 110)
+    let expectedDropRect = NSRect(x: dropScreen.x - 52, y: dropScreen.y - 52, width: 104, height: 104)
+    let afterUpOk = !isDraggingCat && !isPressingCat && hitPanel.frame == expectedDropRect && panel.ignoresMouseEvents && !hitPanel.ignoresMouseEvents
+    check(
+      "workDragFastExitCapture",
+      hitBeforeDown && pressingOnDown && stillPressingAfterGlobalDrag && draggingAfterFastExit && frameUnchangedMidDrag && afterUpOk,
+      "hit=\(hitBeforeDown) press=\(pressingOnDown) global=\(stillPressingAfterGlobalDrag) drag=\(draggingAfterFastExit) lockedFrame=\(frameUnchangedMidDrag) up=\(afterUpOk) frame=\(hitPanel.frame)"
+    )
 
     let testScale = 0.78
     catScreenX = 500
@@ -1188,7 +1336,20 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         const ybRunOnRestored = (CatController.TUNE.runOn === 185);
         setConfig({mode:'paused'});
         const pausedState = __getTestState();
-        return {soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
+        setConfig({mode:'work', coat:'cola', scale:1.16, lowPower:true});
+        setViewportSize(2560, 1440);
+        beginCatDrag(2100, 1200);
+        moveCatDrag(2100, 1200);
+        endCatDrag(2100, 1200);
+        setAgentState({state:'thinking', seq: 101});
+        __stepTestFrame(16.67);
+        const beforeResizeCat = __getTestState();
+        setViewportSize(1920, 1080);
+        __stepTestFrame(16.67);
+        const afterResizeCat = __stepTestFrame(16.67);
+        const resizeClampOk = beforeResizeCat.catX > 1880 && afterResizeCat.catX >= 39.999 && afterResizeCat.catX <= 1880.001 && afterResizeCat.catY >= 59.999 && afterResizeCat.catY <= 1060.001 && afterResizeCat.effectiveState === 'thinking';
+        setConfig({mode:'paused'});
+        return {soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, resizeClampOk, resizeDetail: {beforeX: Math.round(beforeResizeCat.catX), afterX: Math.round(afterResizeCat.catX), afterY: Math.round(afterResizeCat.catY), rawX: String(afterResizeCat.catX), rawY: String(afterResizeCat.catY), eff: afterResizeCat.effectiveState}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
       })()
       """
     evalJSON(script) { out in
@@ -1242,8 +1403,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       rec("play.yarn.drag", out["playDrag"] as? Bool == true)
       rec("play.yarn.fade", out["playFade"] as? Bool == true)
       rec("yuanbao.playPacer", out["yuanbaoPlayOk"] as? Bool == true, "\(out["yuanbaoDetail"] ?? [:])")
+      rec("work.resize.clampThinking", out["resizeClampOk"] as? Bool == true, "\(out["resizeDetail"] ?? [:])")
       rec("mode.paused", out["pausedOk"] as? Bool == true)
-      rec("stillNoGuiInterference", !self.panel.isVisible && !self.dot.isVisible && !isCursorHidden())
+      rec(
+        "stillNoGuiInterference",
+        !self.panel.isVisible && !self.hitPanel.isVisible && !self.dot.isVisible && !isCursorHidden()
+      )
       print("SUMMARY failures=\(failures.count)")
       exit(failures.isEmpty ? 0 : 1)
     }

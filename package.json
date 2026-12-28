@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-pet-cursor",
-  "version": "1.3.1",
-  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 9 pets, Agent state sync) for DeepSeek Harness Desktop.",
+  "version": "1.4.0",
+  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 9 pets, cross-host Agent state sync) for DeepSeek Harness Desktop and Orca.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -33,8 +33,12 @@
   },
   "files": [
     "cordis.patch.yml",
+    "orca-plugin.json",
+    "Assets/orca-icon.png",
+    "src/shared/**",
     "src/host/**",
     "src/client/**",
+    "src/orca/**",
     "Resources/**",
     "bin/darwin/catcursor",
     "bin/win32-x64/CatCursor.exe",
@@ -47,6 +51,7 @@
   },
   "keywords": [
     "dsh-plugin",
+    "orca-plugin",
     "pet-cursor",
     "desktop-pet",
     "deepseek-harness"

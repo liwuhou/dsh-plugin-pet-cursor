@@ -12,3 +12,4 @@ dist/
 Windows/bin/
 Windows/obj/
 Windows/native/node_modules/
+.orca/

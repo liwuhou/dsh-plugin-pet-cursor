@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor icon: a black cat pushing a golden yarn ball"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">Desktop Pet Cursor for DeepSeek Harness — Dual-Mode (On Duty & Play), 9 Pets, 7-State Agent Sync</p>
+<p align="center">Desktop Pet Cursor for DeepSeek Harness &amp; Orca — Dual-Mode (On Duty &amp; Play), 9 Pets, Cross-Host Single-Pet 7-State Sync</p>
 <p align="center">
   <a href="./README.md">中文</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">Latest Release</a> ·
@@ -26,21 +26,33 @@
 | Environment | Support | Notes |
 | --- | --- | --- |
 | DeepSeek Harness Desktop `>= 0.2.0` (macOS 14+ Universal `arm64`/`x64`) | Full-screen native + in-window canvas | Uses native companion (`scope: "screen"`) by default |
+| Orca Desktop `>= 1.4.300` (macOS 14+ / Windows 10/11 `x64`) | Full-screen native + native sidebar panel | Co-located `orca-plugin.json` (Manifest v2) tracks all local workspaces/agents and updates the status bar |
 | DeepSeek Harness Desktop `>= 0.2.0` (Windows 10/11 `x64`) | Full-screen native + in-window canvas | No WebView2 or .NET required; switches to click-through overlay inside restricted nested Job Objects |
 | macOS `< 14` / Linux / non-x64 Windows / Web | In-window canvas fallback | Disables native full-screen mode and switches smoothly to `scope: "window"` |
 
 ### Install
 
-1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.3.1.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
+1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.4.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
 2. Install it in DeepSeek Harness Desktop via local plugin import / marketplace, or through the CLI:
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.3.1.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
 ```
 
-### Quick Popover Settings
+3. For Orca Desktop, load/install this repository directly using the root `orca-plugin.json` and `Assets/orca-icon.png`. Both hosts can run side by side.
 
-A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the sidebar with a live status dot. Settings persist in `$DSH_HOME/pet-cursor.json` (the 9 pets are arranged in a compact 3×3 grid):
+### Cross-Host Single-Pet Broker (v1.4.0)
+
+When **Orca** and **DeepSeek Harness** run simultaneously, `src/shared/companion-broker.mjs` coordinates them over local IPC (a `0o600` UNIX socket on macOS/Linux, Named Pipe on Windows) using Leader/Follower election so **only one desktop pet** appears on screen:
+
+- **7-state priority aggregation**: `src/shared/state-aggregator.mjs` merges all live host states (`waiting_approval > error > tool_running > thinking > streaming > completed > idle`), prunes stale slots after a `15s` heartbeat timeout, and broadcasts `ack_alert` across hosts.
+- **Seamless failover**: When the Leader host closes, a surviving Follower waits `120-220ms` jitter, promotes itself to Leader, and restarts the native companion with the latest config. When the last host exits, the companion restores the cursor on stdin EOF with zero orphaned processes.
+- **Shared SSOT config**: Persists atomically to `~/.pet-cursor/config.json` and automatically migrates legacy `$DSH_HOME/pet-cursor.json` or Orca storage on first run.
+- **Per-host scope**: Setting `scope: "window"` in one host only affects that host window and does not stop the native companion for other `scope: "screen"` hosts.
+
+### Quick Popover & Orca Panel Settings
+
+A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the DeepSeek Harness sidebar, and Orca adds a native **桌面萌宠** sidebar panel plus a live status bar pill (`pet-status`). Settings persist in `~/.pet-cursor/config.json` (migrating and mirroring `$DSH_HOME/pet-cursor.json`):
 
 | Setting | Key | Values (Default in bold) | Description |
 | --- | --- | --- | --- |
@@ -111,7 +123,12 @@ node --test test/*.test.mjs
 pnpm pack
 
 # Validate archive limits (< 8 MiB compressed, < 64 MiB unpacked, < 100 B paths, no links/lifecycle scripts)
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.1.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.4.0.tgz
+
+# Orca plugin read-only validation gates
+orca plugin validate . --json
+orca plugin check . --json
+orca plugin test . --json
 ```
 
 ### macOS Native Companion & Standalone App

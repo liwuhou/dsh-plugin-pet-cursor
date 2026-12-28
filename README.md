@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor 图标：黑猫伸爪推着金色毛线球"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">桌面萌宠 · DeepSeek Harness 双模式桌面伴侣插件（营业 & 玩耍 · 9 种萌宠 · Agent 7 态联动）</p>
+<p align="center">桌面萌宠 · DeepSeek Harness &amp; Orca 双宿主单宠伴侣插件（营业 &amp; 玩耍 · 9 种萌宠 · 跨宿主 Agent 7 态聚合）</p>
 <p align="center">
   <a href="./README.en.md">English</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">下载最新版</a> ·
@@ -26,21 +26,33 @@
 | 运行环境 | 支持级别 | 说明 |
 | --- | --- | --- |
 | DeepSeek Harness Desktop `>= 0.2.0`（macOS 14+ Universal `arm64`/`x64`） | 全屏原生 + 窗口内画布 | 默认启用全屏原生伴侣进程（`scope: "screen"`） |
+| Orca Desktop `>= 1.4.300`（macOS 14+ / Windows 10/11 `x64`） | 全屏原生 + 原生右侧栏面板 | 同仓提供 `orca-plugin.json`（Manifest v2），联动全机工作区终端/Agent 与底部状态栏胶囊 |
 | DeepSeek Harness Desktop `>= 0.2.0`（Windows 10/11 `x64`） | 全屏原生 + 窗口内画布 | 无需 WebView2 或 .NET；受限嵌套 Job Object 下自动切点击穿透红点浮层 |
 | macOS `< 14` / Linux / 非 x64 Windows / Web | 仅窗口内画布兜底 | 自动禁用全屏原生选项，平滑切换至 `scope: "window"` |
 
 ### 安装插件
 
-1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.3.1.tgz`）。
+1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.4.0.tgz`）。
 2. 在 DeepSeek Harness Desktop 中通过本地插件安装 / 插件市场导入该 `.tgz`，或使用 CLI 安装：
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.3.1.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
 ```
+
+3. Orca Desktop 可直接通过本仓库（含根级 `orca-plugin.json` 与 `Assets/orca-icon.png`）安装，并可与 DeepSeek Harness 同时开启。
+
+### 跨宿主单宠共享与配置迁移（v1.4.0）
+
+同时开启 **Orca** 与 **DeepSeek Harness** 时，共享层 `src/shared/companion-broker.mjs` 会通过本地 IPC（macOS/Linux `0o600` UNIX Socket，Windows Named Pipe）自动选主（Leader/Follower），确保桌面上**始终只有同一只萌宠**：
+
+- **7 态优先级聚合**：`src/shared/state-aggregator.mjs` 实时合成所有在线宿主状态（`waiting_approval > error > tool_running > thinking > streaming > completed > idle`），并支持 `15s` 心跳超时自动清理陈旧槽位与全宿主消音 `ack_alert`。
+- **无缝故障接管**：关闭担任 Leader 的宿主时，存活 Follower 经 `120~220ms` 随机抖动退避后原地晋升接管并重拉伴侣；最后一个宿主关闭后伴侣随 EOF 自动退出并恢复系统指针，零常驻孤儿进程。
+- **共享 SSOT 配置**：统一持久化于 `~/.pet-cursor/config.json`（原子写 `tmp + rename`）。首次启动若不存在该文件，会自动迁移既有 `$DSH_HOME/pet-cursor.json` 或 Orca `storage` 配置。
+- **范围隔离**：单个宿主选择 `scope: "window"` 仅影响其本地窗口画布，不影响其他处于 `scope: "screen"` 的宿主。
 
 ### 客户端快捷面板说明
 
-安装后，侧栏左下角会新增 **「萌宠」** 按钮（`sidebar.footer.action`），圆点实时指示当前 Agent 状态。点击打开快捷面板（9 萌宠采用紧凑 3×3 九宫格布局），所有配置均持久化在 `$DSH_HOME/pet-cursor.json`：
+安装后，DeepSeek Harness 侧栏左下角会新增 **「萌宠」** 按钮（`sidebar.footer.action`），Orca 右侧栏会新增 **「桌面萌宠」** 原生控制面板与底部状态栏胶囊（`pet-status`）。配置默认共享持久化在 `~/.pet-cursor/config.json`（兼容迁移与镜像 `$DSH_HOME/pet-cursor.json`）：
 
 | 配置项 | 键名 | 可选值与默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -113,7 +125,12 @@ node --test test/*.test.mjs
 pnpm pack
 
 # 校验包体积（< 8 MiB 压缩 / < 64 MiB 解压）、路径长度（< 100 B）、无软硬链接及禁用生命周期脚本
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.3.1.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.4.0.tgz
+
+# Orca 插件只读门禁校验（validate / check / test）
+orca plugin validate . --json
+orca plugin check . --json
+orca plugin test . --json
 ```
 
 ### macOS 原生伴侣与独立桌面应用

@@ -1,58 +1,55 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createCompanionBroker } from '../shared/companion-broker.mjs'
+import {
+  COATS,
+  DEFAULT_CONFIG,
+  MODES,
+  SCALES,
+  SCOPES,
+  loadSharedConfig,
+  normalizeStoredConfig,
+  resolveSharedConfigPath,
+  snapScale,
+  validateConfigPatch,
+} from '../shared/shared-config.mjs'
 import { createAgentTracker } from './agent-tracker.mjs'
-import { createNativeCompanion } from './native-companion.mjs'
+import { createNativeCompanion, detectNativeSupport } from './native-companion.mjs'
+
+export {
+  COATS,
+  DEFAULT_CONFIG,
+  MODES,
+  SCALES,
+  SCOPES,
+  normalizeStoredConfig,
+  snapScale,
+  validateConfigPatch,
+}
 
 export const name = 'dsh-plugin-pet-cursor'
 export const inject = ['connection']
 
-export const COATS = Object.freeze([
-  'black',
-  'orange',
-  'dog',
-  'pug',
-  'dachshund',
-  'hamster',
-  'rabbit',
-  'cola',
-  'yuanbao',
-])
-
-export const MODES = Object.freeze(['work', 'play', 'paused'])
-export const SCOPES = Object.freeze(['screen', 'window'])
-export const SCALES = Object.freeze([0.55, 0.78, 1.16])
 export const MAX_CONFIG_BODY_BYTES = 16384
 export const ALLOWED_ASSETS = Object.freeze(['cat.js', 'yarn.js', 'roam.js', 'desktop.js'])
 export const ALLOWED_CLIENT_MODULES = Object.freeze(['quick-popover.js', 'in-window-stage.js'])
 
-const COAT_SET = new Set(COATS)
-const MODE_SET = new Set(MODES)
-const SCOPE_SET = new Set(SCOPES)
 const ASSET_SET = new Set(ALLOWED_ASSETS)
 const CLIENT_MODULE_SET = new Set(ALLOWED_CLIENT_MODULES)
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PACKAGE_VERSION = readPackageVersion()
 
-export const DEFAULT_CONFIG = Object.freeze({
-  mode: 'work',
-  scope: 'screen',
-  coat: 'black',
-  scale: 0.78,
-  lowPower: false,
-  keepPointer: false,
-  soundBubble: true,
-})
-
 function readPackageVersion() {
   try {
     const raw = fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')
     const parsed = JSON.parse(raw)
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.3.1'
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.4.0'
   } catch {
-    return '1.3.1'
+    return '1.4.0'
   }
 }
 
@@ -65,93 +62,6 @@ export function resolveDshHome(env = process.env, explicitHome) {
     return path.join(os.homedir(), chosen.slice(2))
   }
   return path.resolve(chosen)
-}
-
-export function snapScale(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null
-  for (const candidate of SCALES) {
-    if (Math.abs(value - candidate) < 1e-3) return candidate
-  }
-  return null
-}
-
-export function normalizeStoredConfig(raw, nativeSupported = true) {
-  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
-  const mode = MODE_SET.has(input.mode) ? input.mode : DEFAULT_CONFIG.mode
-  const rawScope = SCOPE_SET.has(input.scope) ? input.scope : DEFAULT_CONFIG.scope
-  const scope = nativeSupported ? rawScope : 'window'
-  const coat = COAT_SET.has(input.coat) ? input.coat : DEFAULT_CONFIG.coat
-  const scale = snapScale(input.scale) ?? DEFAULT_CONFIG.scale
-  const lowPower = typeof input.lowPower === 'boolean' ? input.lowPower : DEFAULT_CONFIG.lowPower
-  const keepPointer = typeof input.keepPointer === 'boolean' ? input.keepPointer : DEFAULT_CONFIG.keepPointer
-  const soundBubble = typeof input.soundBubble === 'boolean' ? input.soundBubble : DEFAULT_CONFIG.soundBubble
-  return { mode, scope, coat, scale, lowPower, keepPointer, soundBubble }
-}
-
-export function validateConfigPatch(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    return { ok: false, error: 'Request body must be a JSON object.' }
-  }
-  const patch = {}
-  if (Object.hasOwn(input, 'mode')) {
-    if (!MODE_SET.has(input.mode)) {
-      return { ok: false, error: `Invalid mode: ${JSON.stringify(input.mode)}.` }
-    }
-    patch.mode = input.mode
-  }
-  if (Object.hasOwn(input, 'scope')) {
-    if (!SCOPE_SET.has(input.scope)) {
-      return { ok: false, error: `Invalid scope: ${JSON.stringify(input.scope)}.` }
-    }
-    patch.scope = input.scope
-  }
-  if (Object.hasOwn(input, 'coat')) {
-    if (!COAT_SET.has(input.coat)) {
-      return { ok: false, error: `Invalid coat: ${JSON.stringify(input.coat)}.` }
-    }
-    patch.coat = input.coat
-  }
-  if (Object.hasOwn(input, 'scale')) {
-    const snapped = snapScale(input.scale)
-    if (snapped === null) {
-      return { ok: false, error: `Invalid scale: ${JSON.stringify(input.scale)}.` }
-    }
-    patch.scale = snapped
-  }
-  for (const key of ['lowPower', 'keepPointer', 'soundBubble']) {
-    if (Object.hasOwn(input, key)) {
-      if (typeof input[key] !== 'boolean') {
-        return { ok: false, error: `Invalid ${key}: expected boolean.` }
-      }
-      patch[key] = input[key]
-    }
-  }
-  return { ok: true, patch }
-}
-
-function readJsonFile(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
-  } catch {
-    return null
-  }
-}
-
-function writeJsonAtomic(filePath, value) {
-  const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true })
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`
-  try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-    fs.renameSync(tmpPath, filePath)
-  } catch (error) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw error
-  }
 }
 
 function hasTraversal(raw) {
@@ -268,10 +178,18 @@ export function createCatCursorHost(ctx, options = {}) {
   const packageRoot = options.packageRoot ?? PACKAGE_ROOT
   const resourcesDir = options.resourcesDir ?? path.join(packageRoot, 'Resources')
   const clientDir = options.clientDir ?? path.join(packageRoot, 'src', 'client')
-  const dshHome = resolveDshHome(options.env ?? process.env, options.dshHome)
-  const configPath = path.join(dshHome, 'pet-cursor.json')
+  const env = options.env ?? process.env
+  const dshHome = resolveDshHome(env, options.dshHome)
+  const legacyConfigPath = path.join(dshHome, 'pet-cursor.json')
   const keepaliveMs = options.keepaliveMs ?? 25000
   const encoder = new TextEncoder()
+
+  const hasExplicitSharedConfig = Boolean(options.sharedConfigPath || env?.PET_CURSOR_CONFIG_PATH || options.useGlobalSharedConfig === true)
+  const isolatedTestHome = Boolean(options.dshHome) && !hasExplicitSharedConfig
+  const configPath = isolatedTestHome
+    ? legacyConfigPath
+    : resolveSharedConfigPath({ configPath: options.sharedConfigPath, env })
+  const mirrorConfigPath = isolatedTestHome ? null : legacyConfigPath
 
   const routeDisposers = []
   const sseClients = new Set()
@@ -279,64 +197,71 @@ export function createCatCursorHost(ctx, options = {}) {
 
   const tracker = options.tracker ?? createAgentTracker(ctx, options.trackerOptions)
 
-  const companion = options.companion ?? createNativeCompanion({
-    packageRoot,
+  const injectedCompanion = options.companion ?? null
+  const support = injectedCompanion
+    ? {
+      nativeSupported: Boolean(injectedCompanion.nativeSupported),
+      fallbackReason: injectedCompanion.fallbackReason ?? null,
+    }
+    : detectNativeSupport({
+      packageRoot,
+      platform: options.platform,
+      arch: options.arch,
+      release: options.release,
+      extraArgs: options.extraArgs,
+      fsImpl: options.fsImpl,
+    })
+
+  const nativeSupported = Boolean(support.nativeSupported)
+  const fallbackReason = support.fallbackReason ?? null
+
+  const loaded = loadSharedConfig({
+    configPath,
+    legacyPath: isolatedTestHome ? null : legacyConfigPath,
     dshHome,
-    version: options.version ?? PACKAGE_VERSION,
-    platform: options.platform,
-    arch: options.arch,
-    release: options.release,
-    extraArgs: options.extraArgs,
-    fsImpl: options.fsImpl,
-    spawnImpl: options.spawnImpl,
-    stopTimeoutMs: options.stopTimeoutMs,
-    killGraceMs: options.killGraceMs,
-    backoffBaseMs: options.backoffBaseMs,
-    backoffMaxMs: options.backoffMaxMs,
-    maxRestarts: options.maxRestarts,
-    onConfigChanged: (msg) => {
-      if (disposed) return
-      const candidate = {}
-      for (const key of ['mode', 'coat', 'scale', 'lowPower', 'keepPointer', 'soundBubble']) {
-        if (Object.hasOwn(msg, key)) candidate[key] = msg[key]
-      }
-      const checked = validateConfigPatch(candidate)
-      if (!checked.ok) return
-      applyConfigPatch(checked.patch, { fromNative: true })
-    },
-    onAckAlert: (seq) => {
-      if (disposed) return
-      tracker.ackAlert(seq)
-    },
-    onAliveChange: () => {
-      if (!disposed) broadcast('update')
-    },
-    onUnexpectedExit: ({ previousMode }) => {
-      if (disposed) return
-      if (previousMode === 'play' && config.mode === 'play') {
-        config = { ...config, mode: 'work' }
-        writeJsonAtomic(configPath, config)
-        companion.sendConfig(config)
-        broadcast('update')
-      }
-    },
-    onError: (err) => {
-      ctx?.logger?.warn?.('dsh-plugin-pet-cursor: native companion error', err)
-    },
+    env,
+    nativeSupported,
+    persistMigrated: !isolatedTestHome,
   })
+  const initialConfig = loaded.config
 
-  const nativeSupported = Boolean(companion.nativeSupported)
-  const fallbackReason = companion.fallbackReason ?? null
+  const hasExplicitSocket = Boolean(options.socketPath || env?.PET_CURSOR_IPC_PATH || options.ipcEnabled === true)
+  const transport = hasExplicitSocket
+    ? 'ipc'
+    : ((injectedCompanion || options.spawnImpl || options.ipcEnabled === false) ? 'memory' : 'ipc')
+  const socketPath = transport === 'ipc'
+    ? (options.socketPath ?? env?.PET_CURSOR_IPC_PATH ?? (isolatedTestHome
+      ? path.join(os.tmpdir(), `pc-${createHash('sha256').update(dshHome).digest('hex').slice(0, 12)}.sock`)
+      : undefined))
+    : undefined
 
-  let config = normalizeStoredConfig(readJsonFile(configPath), nativeSupported)
+  let broker = null
 
   function getSnapshot() {
+    if (!broker) {
+      return {
+        config: { ...initialConfig },
+        agentState: tracker.getState(),
+        companionAlive: false,
+        nativeSupported,
+        fallbackReason,
+        role: 'idle',
+        leaderHostId: null,
+        leaderHostKind: null,
+        hosts: [],
+      }
+    }
+    const snap = broker.getSnapshot()
     return {
-      config: { ...config },
-      agentState: tracker.getState(),
-      companionAlive: Boolean(companion.alive),
-      nativeSupported,
-      fallbackReason,
+      config: snap.config,
+      agentState: snap.agentState,
+      companionAlive: snap.companionAlive,
+      nativeSupported: snap.nativeSupported,
+      fallbackReason: snap.fallbackReason,
+      role: snap.role,
+      leaderHostId: snap.leaderHostId,
+      leaderHostKind: snap.leaderHostKind,
+      hosts: snap.hosts,
     }
   }
 
@@ -348,38 +273,82 @@ export function createCatCursorHost(ctx, options = {}) {
     }
   }
 
-  function syncCompanion(fromNative = false) {
-    if (disposed) return
-    if (config.scope === 'screen' && config.mode !== 'paused' && nativeSupported) {
-      if (!companion.alive) {
-        companion.start()
-      }
-      if (!fromNative) {
-        companion.sendConfig(config)
-      }
-      companion.sendAgent(tracker.getState())
-    } else if (companion.alive) {
-      void companion.stop()
-    }
+  function buildCompanion(callbacks) {
+    return createNativeCompanion({
+      packageRoot,
+      dshHome,
+      version: options.version ?? PACKAGE_VERSION,
+      platform: options.platform,
+      arch: options.arch,
+      release: options.release,
+      extraArgs: options.extraArgs,
+      fsImpl: options.fsImpl,
+      spawnImpl: options.spawnImpl,
+      stopTimeoutMs: options.stopTimeoutMs,
+      killGraceMs: options.killGraceMs,
+      backoffBaseMs: options.backoffBaseMs,
+      backoffMaxMs: options.backoffMaxMs,
+      maxRestarts: options.maxRestarts,
+      onConfigChanged: callbacks.onConfigChanged,
+      onAckAlert: callbacks.onAckAlert,
+      onAliveChange: callbacks.onAliveChange,
+      onUnexpectedExit: callbacks.onUnexpectedExit,
+      onError: (err) => {
+        callbacks.onError?.(err)
+      },
+    })
   }
 
-  function applyConfigPatch(patch, { fromNative = false } = {}) {
-    const merged = { ...config, ...patch }
-    if (!nativeSupported) merged.scope = 'window'
-    const next = normalizeStoredConfig(merged, nativeSupported)
-    config = next
-    writeJsonAtomic(configPath, config)
-    syncCompanion(fromNative)
-    broadcast('update')
-    return getSnapshot()
+  broker = createCompanionBroker({
+    hostId: options.hostId,
+    hostKind: 'dsh',
+    transport,
+    socketPath,
+    env,
+    ipcPlatform: options.ipcPlatform,
+    configPath,
+    mirrorConfigPath,
+    persistConfig: true,
+    initialConfig,
+    initialAgentState: tracker.getState(),
+    nativeSupported,
+    fallbackReason,
+    companion: injectedCompanion,
+    companionFactory: injectedCompanion ? null : buildCompanion,
+    heartbeatIntervalMs: options.heartbeatIntervalMs,
+    heartbeatTimeoutMs: options.heartbeatTimeoutMs,
+    probeTimeoutMs: options.probeTimeoutMs,
+    failoverMinMs: options.failoverMinMs,
+    failoverMaxMs: options.failoverMaxMs,
+    onSnapshot: () => {
+      if (!disposed) broadcast('update')
+    },
+    onAckAlert: (seq) => {
+      if (!disposed) tracker.ackAlert(seq)
+    },
+    onError: (err) => {
+      ctx?.logger?.warn?.('dsh-plugin-pet-cursor: companion broker error', err)
+    },
+  })
+
+  function applyConfigPatch(patch) {
+    const snap = broker.updateConfig(patch)
+    return {
+      config: snap.config,
+      agentState: snap.agentState,
+      companionAlive: snap.companionAlive,
+      nativeSupported: snap.nativeSupported,
+      fallbackReason: snap.fallbackReason,
+      role: snap.role,
+      leaderHostId: snap.leaderHostId,
+      leaderHostKind: snap.leaderHostKind,
+      hosts: snap.hosts,
+    }
   }
 
   const unsubTracker = tracker.subscribe((agentState) => {
     if (disposed) return
-    if (companion.alive && config.scope === 'screen' && config.mode !== 'paused') {
-      companion.sendAgent(agentState)
-    }
-    broadcast('update')
+    broker.setAgentState(agentState)
   })
 
   function handleEventsRequest(request) {
@@ -481,7 +450,7 @@ export function createCatCursorHost(ctx, options = {}) {
       return jsonResponse({ error: 'Invalid JSON body.' }, 400)
     }
     const seq = body && typeof body === 'object' ? body.seq : undefined
-    tracker.ackAlert(seq)
+    broker.ackAlert(seq)
     return jsonResponse(getSnapshot(), 200)
   }
 
@@ -534,7 +503,7 @@ export function createCatCursorHost(ctx, options = {}) {
   }
 
   if (options.autoStartCompanion !== false) {
-    syncCompanion(false)
+    void broker.start()
   }
 
   async function dispose() {
@@ -553,7 +522,7 @@ export function createCatCursorHost(ctx, options = {}) {
       }
     }
     tracker.dispose()
-    await companion.dispose()
+    await broker.dispose()
   }
 
   return {
@@ -561,8 +530,9 @@ export function createCatCursorHost(ctx, options = {}) {
     nativeSupported,
     fallbackReason,
     tracker,
-    companion,
-    getConfig: () => ({ ...config }),
+    broker,
+    get companion() { return broker.getCompanion() },
+    getConfig: () => broker.getConfig(),
     getSnapshot,
     updateConfig: (patch) => applyConfigPatch(patch),
     handleEventsRequest,

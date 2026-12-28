@@ -168,9 +168,27 @@
 
         function setViewportSize(width, height) {
             if (!(width > 0) || !(height > 0)) return;
+            const changed = width !== vpWidth || height !== vpHeight;
             vpWidth = width;
             vpHeight = height;
-            if (cat) cat.setBounds(vpWidth, vpHeight);
+            if (changed) {
+                lastSentPos = {x: -1e9, y: -1e9, state: ''};
+            }
+            if (cat) {
+                cat.setBounds(vpWidth, vpHeight);
+                if (changed && !draggingCat) {
+                    const minX = vpWidth > 80 ? 40 : 0;
+                    const maxX = vpWidth > 80 ? vpWidth - 40 : vpWidth;
+                    const minY = vpHeight > 80 ? 60 : 0;
+                    const maxY = vpHeight > 80 ? vpHeight - 20 : vpHeight;
+                    if (catX < minX || catX > maxX || catY < minY || catY > maxY) {
+                        const now = nowFn();
+                        resetCatAtCurrentPos(now, true);
+                        roam.reset(catX, catY);
+                        if (mode === 'work') applyAgentStateNow(now);
+                    }
+                }
+            }
             if (yarn) yarn.bounds(0, vpWidth, 0, vpHeight, scale, false);
             if (toolYarn) toolYarn.bounds(0, vpWidth, 0, vpHeight, scale, false);
         }
@@ -183,8 +201,8 @@
         }
 
         function ensureCat(x, y, now) {
-            syncViewportFromHost();
             if (cat) return cat;
+            syncViewportFromHost();
             const startX = isFinite(x) ? x : vpWidth * 0.78;
             const startY = isFinite(y) ? y : vpHeight * 0.76;
             cat = attachCatListeners(CatControllerRef.create({x: startX, y: startY, scale}));
@@ -345,12 +363,12 @@
             }
         }
 
-        function resetCatAtCurrentPos(now) {
+        function resetCatAtCurrentPos(now, skipViewportSync) {
             if (!cat) {
                 ensureCat(undefined, undefined, now);
                 return;
             }
-            syncViewportFromHost();
+            if (!skipViewportSync) syncViewportFromHost();
             const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
             const reach = cat._ && cat._.facts ? cat._.facts.reach : 41.8;
             const baseX = isFinite(catX) && catX > 0 ? catX : vpWidth * 0.78;

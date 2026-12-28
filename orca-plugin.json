@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 2,
+  "id": "pet-cursor",
+  "name": "桌面萌宠 (Pet Cursor)",
+  "version": "1.4.0",
+  "description": "9 种 3D 骨骼桌面萌宠（含美短·可乐与英短·元宝），支持营业/玩耍双模，实时联动本机 Orca 全部工作区（含 Bot 会话）与 DSH Agent 状态。",
+  "author": {
+    "name": "liwuhou",
+    "url": "https://github.com/liwuhou"
+  },
+  "repository": "https://github.com/liwuhou/dsh-plugin-pet-cursor",
+  "homepage": "https://github.com/liwuhou/dsh-plugin-pet-cursor",
+  "license": "MIT",
+  "execution": "trusted-worker",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "icon": "Assets/orca-icon.png",
+  "main": "src/orca/worker.mjs",
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" }
+  ],
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "pet-status",
+        "text": "萌宠 · 营业模式",
+        "icon": "bot",
+        "alignment": "right",
+        "tooltip": "桌面萌宠：点击循环切换 营业模式 / 玩耍模式 / 暂停（右侧栏可精细设置 9 种萌宠）",
+        "command": "cycle-mode"
+      }
+    ],
+    "commands": [
+      {
+        "id": "cycle-mode",
+        "title": "桌面萌宠：切换 营业模式 / 玩耍模式 / 暂停"
+      },
+      {
+        "id": "next-coat",
+        "title": "桌面萌宠：切换下一只萌宠角色"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.changed" }
+    ],
+    "hooks": [
+      { "event": "agent.tool.before" },
+      { "event": "agent.tool.after" }
+    ],
+    "panels": [
+      {
+        "id": "control",
+        "title": "桌面萌宠",
+        "icon": "bot",
+        "entry": "src/orca/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  }
+}

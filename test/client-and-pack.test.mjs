@@ -483,7 +483,7 @@ test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scop
   assert.ok(notice.children.includes('fallback.macosBelow14'))
 })
 
-test('v1.3.1 On Duty / 营业模式 display label keeps underlying work keys and aligns version 1.3.1 across manifests', () => {
+test('v1.4.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host manifests, keeps native v1.3.1 frozen, and ships valid orca-icon.png', () => {
   const { React } = createFakeReact()
   let registered = null
   const clientSandbox = {
@@ -560,7 +560,22 @@ test('v1.3.1 On Duty / 营业模式 display label keeps underlying work keys and
   assert.ok(cppSrc.includes('if (s == "work")'))
 
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.3.1')
+  assert.equal(pkg.version, '1.4.0')
+  const orcaManifest = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'orca-plugin.json'), 'utf8'))
+  assert.equal(orcaManifest.manifestVersion, 2)
+  assert.equal(orcaManifest.id, 'pet-cursor')
+  assert.equal(orcaManifest.version, '1.4.0')
+  assert.equal(orcaManifest.icon, 'Assets/orca-icon.png')
+  assert.deepEqual(
+    orcaManifest.capabilities.map((c) => c.kind),
+    ['agent:read', 'workspace:read', 'storage:own']
+  )
+  assert.deepEqual(
+    orcaManifest.contributes.commands.map((c) => c.id),
+    ['cycle-mode', 'next-coat']
+  )
+
+  // Native sources/metadata stay frozen at v1.3.1 to match the reused binaries.
   const plist = fs.readFileSync(path.join(PACKAGE_ROOT, 'Info.plist'), 'utf8')
   assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.3\.1<\/string>/)
   assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>4<\/string>/)
@@ -569,12 +584,21 @@ test('v1.3.1 On Duty / 营业模式 display label keeps underlying work keys and
   assert.ok(rc.includes('PRODUCTVERSION 1,3,1,0'))
   assert.ok(rc.includes('VALUE "FileVersion", "1.3.1"'))
   assert.ok(rc.includes('VALUE "ProductVersion", "1.3.1"'))
+
   const hostSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'index.mjs'), 'utf8')
-  assert.equal(hostSrc.includes('1.3' + '.0'), false)
-  assert.ok(hostSrc.includes("'1.3.1'"))
+  assert.equal(hostSrc.includes('1.3' + '.1'), false)
+  assert.ok(hostSrc.includes("'1.4.0'"))
   const ncSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'native-companion.mjs'), 'utf8')
-  assert.equal(ncSrc.includes('1.3' + '.0'), false)
-  assert.ok(ncSrc.includes("version = '1.3.1'"))
+  assert.equal(ncSrc.includes('1.3' + '.1'), false)
+  assert.ok(ncSrc.includes("version = '1.4.0'"))
+
+  // Verify Assets/orca-icon.png is a valid 256x256 PNG strictly < 64 KiB
+  const iconBuf = fs.readFileSync(path.join(PACKAGE_ROOT, 'Assets', 'orca-icon.png'))
+  assert.ok(iconBuf.byteLength < 65536, `orca-icon.png must be < 64 KiB, got ${iconBuf.byteLength} B`)
+  assert.deepEqual([...iconBuf.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.equal(iconBuf.subarray(12, 16).toString('ascii'), 'IHDR')
+  assert.equal(iconBuf.readUInt32BE(16), 256)
+  assert.equal(iconBuf.readUInt32BE(20), 256)
 })
 
 test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 9 coats and supports drag/pet/play/pause', async () => {
@@ -687,7 +711,7 @@ test('scripts/verify-pack.mjs passes valid tgz and rejects >8MiB, >64MiB, >=100B
   try {
     const validPath = path.join(dir, 'valid.tgz')
     fs.writeFileSync(validPath, buildSyntheticTgz([
-      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.3.1', scripts: { test: 'node --test' } }) },
+      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.4.0', scripts: { test: 'node --test' } }) },
       { path: 'package/cordis.patch.yml', data: '- insert:\n    - id: dsh-plugin-pet-cursor\n      name: dsh-plugin-pet-cursor\n' },
     ]))
     const okRes = verifyTarball(validPath)
@@ -1694,5 +1718,84 @@ test('S-R4-1: client.js handles rejected stage.applyConfig() without triggering 
     cleanup()
     await new Promise((resolve) => setTimeout(resolve, 10))
     process.off('unhandledRejection', onUnhandled)
+  }
+})
+
+test('Bug #1233: setViewportSize (2560x1440 -> 1920x1080) in work/thinking clamps off-screen cat, re-emits pos for stationary cat, and preserves cola@1.16 lowPower drag', () => {
+  const doc = createMockDocument()
+  const { sandbox } = createStageSandbox(doc)
+
+  const wrapCanvasWithGetTransform = (el) => {
+    const origGetContext = el.getContext.bind(el)
+    el.getContext = (kind) => {
+      const c = origGetContext(kind)
+      c.getTransform = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 })
+      return c
+    }
+    return el
+  }
+
+  const statusMsgs = []
+  const engine = sandbox.CatStageEngine.create({
+    canvas: wrapCanvasWithGetTransform(createFakeElement('canvas')),
+    ballCanvas: wrapCanvasWithGetTransform(createFakeElement('canvas')),
+    getViewport: () => ({ width: 2560, height: 1440 }),
+    requestFrame: () => 1,
+    cancelFrame: () => {},
+    now: () => 0,
+    onStatus: (m) => statusMsgs.push(m),
+  })
+
+  try {
+    // Case A: off-screen stationary thinking cat on 2560x1440 -> resize to 1920x1080
+    engine.setConfig({ mode: 'work', coat: 'cola', scale: 1.16, lowPower: true })
+    engine.setAgentState({ state: 'thinking', seq: 1 })
+    engine.stepTestFrame(16.67)
+    engine.stepTestFrame(16.67)
+    const beforeResize = engine.getTestState()
+    assert.ok(beforeResize.catX > 1920 - 40, `expected initial catX off-screen for 1920x1080, got ${beforeResize.catX}`)
+    assert.ok(beforeResize.catY > 1080 - 20, `expected initial catY off-screen for 1920x1080, got ${beforeResize.catY}`)
+
+    statusMsgs.length = 0
+    engine.setViewportSize(1920, 1080)
+    engine.stepTestFrame(16.67)
+    const afterResizeA = engine.stepTestFrame(16.67)
+    assert.ok(afterResizeA.catX <= 1920 - 40, `Case A: expected catX <= 1880 after resize, got ${afterResizeA.catX}`)
+    assert.ok(afterResizeA.catY <= 1080 - 20, `Case A: expected catY <= 1060 after resize, got ${afterResizeA.catY}`)
+    assert.equal(
+      statusMsgs.some((m) => m && typeof m === 'object' && m.type === 'pos'),
+      true,
+      `Case A: expected pos status emitted after resize, got ${JSON.stringify(statusMsgs)}`
+    )
+    assert.equal(afterResizeA.effectiveState, 'thinking')
+
+    // Case B: on-screen stationary thinking cat -> resize 1920x1080 -> 1600x900 still re-emits pos
+    engine.beginCatDrag(800, 500)
+    engine.moveCatDrag(800, 500)
+    engine.endCatDrag(800, 500)
+    engine.stepTestFrame(16.67)
+    engine.stepTestFrame(16.67)
+    statusMsgs.length = 0
+    engine.setViewportSize(1600, 900)
+    const afterResizeB = engine.stepTestFrame(16.67)
+    assert.equal(afterResizeB.effectiveState, 'thinking')
+    assert.equal(
+      statusMsgs.some((m) => m && typeof m === 'object' && m.type === 'pos'),
+      true,
+      `Case B: expected pos status re-emitted even when stationary cat remained on-screen, got ${JSON.stringify(statusMsgs)}`
+    )
+
+    // Case C: drag lifecycle under cola@1.16, lowPower=true, thinking
+    engine.beginCatDrag(600, 400)
+    engine.moveCatDrag(760, 420)
+    const dragging = engine.stepTestFrame(16.67)
+    assert.equal(dragging.draggingCat, true)
+    assert.equal(dragging.poseState, 'dangling')
+    engine.endCatDrag(760, 420)
+    const dropped = engine.stepTestFrame(16.67)
+    assert.equal(dropped.draggingCat, false)
+    assert.equal(dropped.effectiveState, 'thinking')
+  } finally {
+    engine.stopCat()
   }
 })
