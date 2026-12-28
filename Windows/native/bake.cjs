@@ -1,4 +1,4 @@
-/* Bake the same rig used by macOS for all 7 pets into per-clip vertical
+/* Bake the same rig used by macOS for all 9 pets into per-clip vertical
    8-bit indexed PNG strips. Windows decodes strips natively via WIC with zero
    extra runtime dependencies, Node, or browser required. */
 'use strict';
@@ -13,7 +13,7 @@ const { spawn } = require('node:child_process');
 const CAT_JS_PATH = path.resolve(__dirname, '../../Resources/cat.js');
 const YARN_JS_PATH = path.resolve(__dirname, '../../Resources/yarn.js');
 
-const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit'];
+const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao'];
 const EXPECTED_BUBBLES = {
   black: 'MEOW!',
   orange: 'MEOW!',
@@ -22,6 +22,8 @@ const EXPECTED_BUBBLES = {
   dachshund: 'WOOF!',
   hamster: 'SQUEAK!',
   rabbit: 'THUMP!',
+  cola: 'MEOW!',
+  yuanbao: 'MEOW!',
 };
 
 // [key, dirs, origCount, sampledCount]
@@ -49,17 +51,17 @@ const BALL_SAMPLED = 24;
 const MAX_FRAMES_PER_STRIP = 48;
 const CANVAS_SIZE = 600;
 const CANVAS_ORIGIN = 300;
-const RENDER_SCALE = 1.25;
+const RENDER_SCALE = 1.12;
 const TAU = Math.PI * 2;
-const DEFAULT_BUDGET_MB = 5.8;
+const DEFAULT_BUDGET_MB = 6.95;
 const DEFAULT_AUTO_COLORS = 27;
-const AUTO_FALLBACK_COLORS = [23, 19, 16];
+const AUTO_FALLBACK_COLORS = [24, 22, 20, 18, 16];
 const ALPHA_ERROR_WEIGHT = 0.5;
 const PEAK_MEOW_FRAMES = [3, 4, 5, 6, 7, 8, 9];
 const BUBBLE_GATE = {
   minWhitePx: 400,
   minDarkInkPx: 120,
-  minContrast: 160,
+  minContrast: 200,
 };
 const EXE_OVERHEAD_BYTES = Math.round(0.35 * 1024 * 1024);
 
@@ -794,7 +796,7 @@ function parseArgs(argv) {
     throw new Error(`Invalid --budget-mb: ${budgetMb}`);
   }
   if (!dryRun && !outDir) {
-    throw new Error('Usage: node bake.cjs <outDir> [--backend=auto|canvas|browser] [--quantize=auto|on|off] [--colors=27] [--budget-mb=5.8] [--dry-run]');
+    throw new Error('Usage: node bake.cjs <outDir> [--backend=auto|canvas|browser] [--quantize=auto|on|off] [--colors=27] [--budget-mb=6.95] [--dry-run]');
   }
   const initialColors = colors !== null ? colors : DEFAULT_AUTO_COLORS;
   return {
@@ -874,71 +876,29 @@ function calcTotalBytes(plan, stripPngs) {
   return stripTableBytes + frameTableBytes + pngBytes;
 }
 
-function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
-  const { createCanvas } = canvasMod;
-  const { CatRig, CatClips } = rigInfo;
-  const canvas = createCanvas(CANVAS_SIZE, CANVAS_SIZE);
-  const ctx = canvas.getContext('2d');
-
-  function runPass(maxColors) {
-    const yarn = Function(fs.readFileSync(YARN_JS_PATH, 'utf8') + ';return createYarn()')();
-    yarn.bounds(-500, 1000, -500, 500, 1, true);
-    yarn.b.x = yarn.b.z = 0;
-
-    const frameTable = new Array(plan.totalFrames);
-    const stripPngs = new Array(plan.totalStrips);
-    let maxW = 0;
-    let maxH = 0;
-
-    for (const strip of plan.strips) {
-      const rendered = new Array(strip.jobs.length);
-      for (let i = 0; i < strip.jobs.length; i++) {
-        const job = strip.jobs[i];
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-        ctx.save();
-        ctx.translate(CANVAS_ORIGIN, CANVAS_ORIGIN);
-        ctx.scale(RENDER_SCALE, RENDER_SCALE);
-        if (job.kind === 'coat') {
-          if (!CatRig.syncCoat(job.coat)) throw new Error(`syncCoat failed: ${job.coat}`);
-          if (CatClips.animal !== CatRig.animal) {
-            throw new Error(`CatClips.animal drift for ${job.coat}: ${CatClips.animal} != ${CatRig.animal}`);
-          }
-          const c = CatClips.clips[job.key];
-          const yaw = job.dirs === 1 ? -Math.PI / 4 : (TAU * job.d) / job.dirs;
-          const t = job.f / (c.loop ? job.n : Math.max(1, job.n - 1));
-          const pose = job.key === 'stretch' ? CatClips.stretchAt(t, 24) : c.pose(t, yaw);
-          pose.root.yaw += yaw;
-          if (job.key === 'sleep' || job.key === 'dangling') pose.fx.phase = t;
-          CatRig.draw(ctx, pose, { coat: job.coat });
-        } else {
-          const b = yarn.b;
-          yarn.carry(b.x + (TAU * b.r) / job.n, 0, 1 / 60);
-          b.x = 0;
-          b.tail.forEach((p, idxTail) => {
-            p.x = idxTail * 3.4;
-            p.z = 7 * Math.sin(idxTail * 0.62 + (TAU * job.f) / job.n);
-          });
-          yarn.draw(ctx);
-        }
-        ctx.restore();
-        const img = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE).data;
-        const label = job.kind === 'coat' ? `${job.coat}_${job.key}_d${job.d}_f${job.f}` : `ball_f${job.f}`;
-        rendered[i] = cropFromImageData(img, CANVAS_SIZE, CANVAS_ORIGIN, job.idx, label);
-      }
-
-      const encoded = encodeStripPng(rendered, maxColors);
-      stripPngs[strip.stripId] = encoded.png;
-      if (encoded.stripW > maxW) maxW = encoded.stripW;
-      if (encoded.stripH > maxH) maxH = encoded.stripH;
-      for (const pl of encoded.placements) {
-        frameTable[pl.idx] = [pl.xOff, pl.yOff, pl.w, pl.h, strip.stripId, pl.stripY];
-      }
+function encodeAllStrips(plan, rawStrips, maxColors) {
+  const frameTable = new Array(plan.totalFrames);
+  const stripPngs = new Array(plan.totalStrips);
+  let maxW = 0;
+  let maxH = 0;
+  for (const strip of plan.strips) {
+    const items = rawStrips[strip.stripId];
+    if (!items) throw new Error(`Missing raw strip items for strip ${strip.stripId}`);
+    // Preserve crisp high-contrast speech bubbles regardless of body strip color budget.
+    const stripColors = strip.key === 'meow' ? Math.max(maxColors, DEFAULT_AUTO_COLORS) : maxColors;
+    const encoded = encodeStripPng(items, stripColors);
+    stripPngs[strip.stripId] = encoded.png;
+    if (encoded.stripW > maxW) maxW = encoded.stripW;
+    if (encoded.stripH > maxH) maxH = encoded.stripH;
+    for (const pl of encoded.placements) {
+      frameTable[pl.idx] = [pl.xOff, pl.yOff, pl.w, pl.h, strip.stripId, pl.stripY];
     }
-    return { frameTable, stripPngs, maxColors, maxW, maxH };
   }
+  return { frameTable, stripPngs, maxColors, maxW, maxH };
+}
 
-  let res = runPass(opts.initialColors);
+function quantizeWithAutoFallback(plan, rawStrips, opts) {
+  let res = encodeAllStrips(plan, rawStrips, opts.initialColors);
   if (opts.colors === null && opts.quantize === 'auto') {
     for (const nextColors of AUTO_FALLBACK_COLORS) {
       const curBytes = calcTotalBytes(plan, res.stripPngs);
@@ -949,10 +909,61 @@ function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
         `(${(curBytes / 1048576).toFixed(2)} MiB > ${opts.budgetMb.toFixed(2)} MiB); ` +
         `re-encoding at ${nextColors} colors...`
       );
-      res = runPass(nextColors);
+      res = encodeAllStrips(plan, rawStrips, nextColors);
     }
   }
   return res;
+}
+
+function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
+  const { createCanvas } = canvasMod;
+  const { CatRig, CatClips } = rigInfo;
+  const canvas = createCanvas(CANVAS_SIZE, CANVAS_SIZE);
+  const ctx = canvas.getContext('2d');
+  const yarn = Function(fs.readFileSync(YARN_JS_PATH, 'utf8') + ';return createYarn()')();
+  yarn.bounds(-500, 1000, -500, 500, 1, true);
+  yarn.b.x = yarn.b.z = 0;
+
+  const rawStrips = new Array(plan.totalStrips);
+  for (const strip of plan.strips) {
+    const rendered = new Array(strip.jobs.length);
+    for (let i = 0; i < strip.jobs.length; i++) {
+      const job = strip.jobs[i];
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+      ctx.save();
+      ctx.translate(CANVAS_ORIGIN, CANVAS_ORIGIN);
+      ctx.scale(RENDER_SCALE, RENDER_SCALE);
+      if (job.kind === 'coat') {
+        if (!CatRig.syncCoat(job.coat)) throw new Error(`syncCoat failed: ${job.coat}`);
+        if (CatClips.animal !== CatRig.animal) {
+          throw new Error(`CatClips.animal drift for ${job.coat}: ${CatClips.animal} != ${CatRig.animal}`);
+        }
+        const c = CatClips.clips[job.key];
+        const yaw = job.dirs === 1 ? -Math.PI / 4 : (TAU * job.d) / job.dirs;
+        const t = job.f / (c.loop ? job.n : Math.max(1, job.n - 1));
+        const pose = job.key === 'stretch' ? CatClips.stretchAt(t, 24) : c.pose(t, yaw);
+        pose.root.yaw += yaw;
+        if (job.key === 'sleep' || job.key === 'dangling') pose.fx.phase = t;
+        CatRig.draw(ctx, pose, { coat: job.coat });
+      } else {
+        const b = yarn.b;
+        yarn.carry(b.x + (TAU * b.r) / job.n, 0, 1 / 60);
+        b.x = 0;
+        b.tail.forEach((p, idxTail) => {
+          p.x = idxTail * 3.4;
+          p.z = 7 * Math.sin(idxTail * 0.62 + (TAU * job.f) / job.n);
+        });
+        yarn.draw(ctx);
+      }
+      ctx.restore();
+      const img = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE).data;
+      const label = job.kind === 'coat' ? `${job.coat}_${job.key}_d${job.d}_f${job.f}` : `ball_f${job.f}`;
+      rendered[i] = cropFromImageData(img, CANVAS_SIZE, CANVAS_ORIGIN, job.idx, label);
+    }
+    rawStrips[strip.stripId] = rendered;
+  }
+  return quantizeWithAutoFallback(plan, rawStrips, opts);
 }
 
 function buildBrowserHtml(catJs, yarnJs, plan) {
@@ -1125,15 +1136,12 @@ function readRequestBody(req) {
   });
 }
 
-async function runBrowserPass(browserPath, plan, maxColors) {
+async function captureBrowserStrips(browserPath, plan) {
   const catJs = fs.readFileSync(CAT_JS_PATH, 'utf8');
   const yarnJs = fs.readFileSync(YARN_JS_PATH, 'utf8');
   const html = buildBrowserHtml(catJs, yarnJs, plan);
-  const frameTable = new Array(plan.totalFrames);
-  const stripPngs = new Array(plan.totalStrips);
+  const rawStrips = new Array(plan.totalStrips);
   let receivedStrips = 0;
-  let maxW = 0;
-  let maxH = 0;
   let resolveDone;
   let rejectDone;
   const donePromise = new Promise((res, rej) => {
@@ -1151,13 +1159,7 @@ async function runBrowserPass(browserPath, plan, maxColors) {
       if (req.method === 'POST' && req.url === '/strip') {
         const body = await readRequestBody(req);
         const { stripId, items } = unpackStrip(body);
-        const encoded = encodeStripPng(items, maxColors);
-        stripPngs[stripId] = encoded.png;
-        if (encoded.stripW > maxW) maxW = encoded.stripW;
-        if (encoded.stripH > maxH) maxH = encoded.stripH;
-        for (const pl of encoded.placements) {
-          frameTable[pl.idx] = [pl.xOff, pl.yOff, pl.w, pl.h, stripId, pl.stripY];
-        }
+        rawStrips[stripId] = items;
         receivedStrips++;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
@@ -1225,7 +1227,7 @@ async function runBrowserPass(browserPath, plan, maxColors) {
     if (receivedStrips !== plan.totalStrips) {
       throw new Error(`Incomplete strip set: received=${receivedStrips}, expected=${plan.totalStrips}`);
     }
-    return { frameTable, stripPngs, maxColors, maxW, maxH };
+    return rawStrips;
   } finally {
     finished = true;
     if (timer) clearTimeout(timer);
@@ -1240,21 +1242,8 @@ async function runBrowserPass(browserPath, plan, maxColors) {
 }
 
 async function bakeWithBrowser(browserPath, plan, opts) {
-  let res = await runBrowserPass(browserPath, plan, opts.initialColors);
-  if (opts.colors === null && opts.quantize === 'auto') {
-    for (const nextColors of AUTO_FALLBACK_COLORS) {
-      const curBytes = calcTotalBytes(plan, res.stripPngs);
-      if (curBytes <= opts.budgetBytes) break;
-      if (nextColors >= res.maxColors) continue;
-      console.log(
-        `Strip atlas at ${res.maxColors} colors exceeded budget ` +
-        `(${(curBytes / 1048576).toFixed(2)} MiB > ${opts.budgetMb.toFixed(2)} MiB); ` +
-        `re-encoding at ${nextColors} colors...`
-      );
-      res = await runBrowserPass(browserPath, plan, nextColors);
-    }
-  }
-  return res;
+  const rawStrips = await captureBrowserStrips(browserPath, plan);
+  return quantizeWithAutoFallback(plan, rawStrips, opts);
 }
 
 function writeAndReport(outDir, plan, res, opts, CatRig) {
@@ -1364,7 +1353,7 @@ async function main() {
   console.log(`Backend: ${selectedBackend} | paletteQuantize=YES (initialColors=${opts.initialColors}, zlib=9)`);
 
   if (opts.dryRun) {
-    console.log('DRY RUN PASS: rig assertions, 7-coat strip plan, and backend detection verified.');
+    console.log('DRY RUN PASS: rig assertions, 9-coat strip plan, and backend detection verified.');
     return;
   }
   if (!canvasMod && !browserPath) {

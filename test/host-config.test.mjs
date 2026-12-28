@@ -151,7 +151,7 @@ test('config persistence, corrupted JSON normalization, and macOS < 14 window fa
   }
 })
 
-test('POST /api/pet-cursor/config accepts all 7 valid coats and rejects invalid values with HTTP 400', async () => {
+test('POST /api/pet-cursor/config accepts all 9 valid coats and rejects invalid values with HTTP 400', async () => {
   const dshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'catcursor-coats-'))
   try {
     const ctx = createMockCtx()
@@ -196,8 +196,8 @@ test('POST /api/pet-cursor/config accepts all 7 valid coats and rejects invalid 
       body: '{invalid',
     }))
     assert.equal(badJson.status, 400)
-    // Last valid coat ('rabbit') must remain untouched after rejected requests
-    assert.equal(host.getConfig().coat, 'rabbit')
+    // Last valid coat ('yuanbao') must remain untouched after rejected requests
+    assert.equal(host.getConfig().coat, 'yuanbao')
     await host.dispose()
   } finally {
     fs.rmSync(dshHome, { recursive: true, force: true })

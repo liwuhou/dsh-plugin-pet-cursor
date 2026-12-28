@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-pet-cursor",
-  "version": "1.2.0",
-  "description": "Dual-mode desktop companion pet plugin (Work & Play, 7 pets, Agent state sync) for DeepSeek Harness Desktop.",
+  "version": "1.3.0",
+  "description": "Dual-mode desktop companion pet plugin (Work & Play, 9 pets, Agent state sync) for DeepSeek Harness Desktop.",
   "type": "module",
   "license": "MIT",
   "repository": {

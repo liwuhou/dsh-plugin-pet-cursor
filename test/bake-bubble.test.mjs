@@ -89,7 +89,7 @@ test('bubble interior inspector rejects empty white bubble with thick dark outer
   )
 })
 
-test('synthetic 7-coat meow strips keep crisp white bubble and dark ink after 127-color quantization', () => {
+test('synthetic 9-coat meow strips keep crisp white bubble and dark ink after 127-color quantization', () => {
   const coatFur = {
     black: [5, 5, 5],
     orange: [238, 142, 53],
@@ -98,6 +98,8 @@ test('synthetic 7-coat meow strips keep crisp white bubble and dark ink after 12
     dachshund: [45, 34, 30],
     hamster: [237, 187, 114],
     rabbit: [152, 162, 175],
+    cola: [200, 204, 208],
+    yuanbao: [123, 130, 140],
   }
   const failures = []
   for (const maxColors of [127, bake.DEFAULT_AUTO_COLORS]) {
@@ -124,7 +126,7 @@ test('synthetic 7-coat meow strips keep crisp white bubble and dark ink after 12
 const canvasMod = tryLoadCanvas()
 
 test(
-  'real Resources/cat.js 7-coat meow strips preserve readable crisp bubble text after 127-color quantization',
+  'real Resources/cat.js 9-coat meow strips preserve readable crisp bubble text after quantization',
   { skip: !canvasMod ? '@napi-rs/canvas not available in current environment' : false },
   () => {
     const { createCanvas } = canvasMod
@@ -132,7 +134,7 @@ test(
     const plan = bake.buildPlan()
     const SIZE = 600
     const ORIGIN = 300
-    const SCALE = 1.25
+    const SCALE = bake.RENDER_SCALE
     const canvas = createCanvas(SIZE, SIZE)
     const ctx = canvas.getContext('2d')
 

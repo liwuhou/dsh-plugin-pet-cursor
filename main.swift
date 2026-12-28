@@ -53,6 +53,8 @@ private let petCatalog: [PetSpec] = [
   PetSpec(id: "dachshund", label: "腊肠犬", bubble: "WOOF!"),
   PetSpec(id: "hamster", label: "金丝熊仓鼠", bubble: "SQUEAK!"),
   PetSpec(id: "rabbit", label: "灰兔子", bubble: "THUMP!"),
+  PetSpec(id: "cola", label: "美短·可乐", bubble: "MEOW!"),
+  PetSpec(id: "yuanbao", label: "英短·元宝", bubble: "MEOW!"),
 ]
 
 private let validCoats = Set(petCatalog.map { $0.id })
@@ -1146,9 +1148,47 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         input(450, 480, 'orange', 0.78, 'drop', 0, 0);
         for (let i = 0; i < 55; i++) __stepTestFrame(20);
         const playFade = __getTestState();
+        setViewportSize(1920, 1080);
+        setConfig({mode:'play', coat:'yuanbao', scale:0.78});
+        const ybRunOnLocked = (CatController.TUNE.runOn === 1e9);
+        let ybRunFrames = 0;
+        let ybSawRest = false;
+        let ybSawWake = false;
+        let ybMaxPostWakeJump = 0;
+        let ybPostWakeFrames = 0;
+        let ybPrevX = null;
+        let ybPrevY = null;
+        let ybPrevPacer = null;
+        for (let i = 0; i < 900; i++) {
+          const px = !ybSawRest ? ((Math.floor(i / 20) % 2 === 0) ? 1350 : 1650) : 540;
+          const py = !ybSawRest ? 180 : 900;
+          input(px, py, 'yuanbao', 0.78, '', 0, 0);
+          const ys = __stepTestFrame(25);
+          const curPacer = ys.playPacerState ? ys.playPacerState.state : '';
+          if (ys.poseState === 'run') ybRunFrames++;
+          if (curPacer === 'resting') ybSawRest = true;
+          if (ybSawRest && curPacer === 'waking') ybSawWake = true;
+          if (ybSawWake && curPacer === 'chasing') {
+            if (ybPrevPacer === 'waking' || ybPostWakeFrames > 0) {
+              if (ybPrevX !== null) {
+                const j = Math.hypot(ys.catX - ybPrevX, ys.catY - ybPrevY);
+                if (j > ybMaxPostWakeJump) ybMaxPostWakeJump = j;
+              }
+              ybPostWakeFrames++;
+            }
+          }
+          ybPrevX = ys.catX;
+          ybPrevY = ys.catY;
+          ybPrevPacer = curPacer;
+          if (ybPostWakeFrames >= 160) break;
+        }
+        const ybJumpBudget = 95 * 0.78 * 0.025 * 2.5;
+        const yuanbaoPlayOk = ybRunOnLocked && ybRunFrames === 0 && ybSawRest && ybSawWake && ybPostWakeFrames >= 160 && ybMaxPostWakeJump <= ybJumpBudget;
+        setConfig({mode:'play', coat:'cola', scale:0.78});
+        const ybRunOnRestored = (CatController.TUNE.runOn === 185);
         setConfig({mode:'paused'});
         const pausedState = __getTestState();
-        return {soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
+        return {soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
       })()
       """
     evalJSON(script) { out in
@@ -1201,6 +1241,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       )
       rec("play.yarn.drag", out["playDrag"] as? Bool == true)
       rec("play.yarn.fade", out["playFade"] as? Bool == true)
+      rec("yuanbao.playPacer", out["yuanbaoPlayOk"] as? Bool == true, "\(out["yuanbaoDetail"] ?? [:])")
       rec("mode.paused", out["pausedOk"] as? Bool == true)
       rec("stillNoGuiInterference", !self.panel.isVisible && !self.dot.isVisible && !isCursorHidden())
       print("SUMMARY failures=\(failures.count)")

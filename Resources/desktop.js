@@ -4,6 +4,8 @@
     const WORK_SLEEP_AFTER = 1e9;
     const PLAY_SIT_AFTER = 1;
     const PLAY_SLEEP_AFTER = 2.2;
+    const DEFAULT_RUN_ON = 185;
+    const WALK_ONLY_RUN_ON = 1e9;
     const AGENT_STATES = new Set([
         'idle', 'thinking', 'streaming', 'tool_running',
         'waiting_approval', 'completed', 'error'
@@ -16,6 +18,7 @@
         const CatClipsRef = opts.CatClips || G.CatClips;
         const CatControllerRef = opts.CatController || G.CatController;
         const CatRoamRef = opts.CatRoam || G.CatRoam;
+        const PlayPacerRef = opts.PlayPacer || G.PlayPacer || (CatRoamRef && CatRoamRef.PlayPacer);
         const createYarnFn = opts.createYarn || G.createYarn;
 
         const canvas = opts.canvas;
@@ -39,6 +42,7 @@
         const nowFn = opts.now || (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 
         const roam = CatRoamRef.create(opts.roamOptions || {});
+        const playPacer = PlayPacerRef ? PlayPacerRef.create(opts.playPacerOptions || {}) : null;
 
         let mode = 'work';
         let coat = 'black';
@@ -46,6 +50,8 @@
         let limited = false;
         let soundBubble = true;
         let meowCount = 0;
+        let activeBehavior = null;
+        let restPawPendingFlop = false;
 
         let agentState = 'idle';
         let effectiveState = 'idle';
@@ -96,11 +102,42 @@
         let vpWidth = getViewport().width;
         let vpHeight = getViewport().height;
 
+        function getCoatBehavior(coatName) {
+            if (typeof CatRigRef.getBehavior === 'function') {
+                return CatRigRef.getBehavior(coatName);
+            }
+            const entry = CatRigRef.COATS && CatRigRef.COATS[coatName];
+            return (entry && entry.behavior) || null;
+        }
+
+        function getCatHotspot() {
+            if (!cat) return {x: catX, y: catY};
+            const reach = cat._ && cat._.facts ? cat._.facts.reach : 41.8;
+            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
+            return {
+                x: clamp(catX + reach * scale * Math.sin(yaw), 0, vpWidth),
+                y: clamp(catY + reach * scale * sin * Math.cos(yaw), 0, vpHeight)
+            };
+        }
+
         function applyCoat(nextCoat) {
             if (!nextCoat || !CatRigRef.COATS[nextCoat]) return false;
             coat = nextCoat;
             CatRigRef.coat = coat;
             CatClipsRef.animal = CatRigRef.animal;
+            const nextBehavior = getCoatBehavior(coat);
+            if (nextBehavior !== activeBehavior) {
+                activeBehavior = nextBehavior;
+                if (typeof roam.setProfile === 'function') {
+                    roam.setProfile(activeBehavior ? activeBehavior.roam : null);
+                }
+                if (playPacer) {
+                    const hs = cat ? getCatHotspot() : {x: undefined, y: undefined};
+                    playPacer.setProfile(activeBehavior ? activeBehavior.play : null, hs.x, hs.y);
+                }
+                restPawPendingFlop = false;
+                applyTuneForMode(mode);
+            }
             return true;
         }
 
@@ -114,6 +151,8 @@
                 CatControllerRef.TUNE.sitAfter = WORK_SIT_AFTER;
                 CatControllerRef.TUNE.sleepAfter = WORK_SLEEP_AFTER;
             }
+            const walkOnlyPlay = m === 'play' && !!(activeBehavior && activeBehavior.play && activeBehavior.play.walkOnly);
+            CatControllerRef.TUNE.runOn = walkOnlyPlay ? WALK_ONLY_RUN_ON : DEFAULT_RUN_ON;
         }
 
         applyTuneForMode(mode);
@@ -150,8 +189,8 @@
             const startY = isFinite(y) ? y : vpHeight * 0.76;
             cat = attachCatListeners(CatControllerRef.create({x: startX, y: startY, scale}));
             cat.setBounds(vpWidth, vpHeight);
-            catX = startX;
-            catY = startY;
+            catX = cat._ && cat._.root ? cat._.root.x * scale : startX;
+            catY = cat._ && cat._.root ? cat._.root.z * scale * sin : startY;
             last = now - 16;
             lastSim = now - 16;
             return cat;
@@ -192,12 +231,9 @@
 
         function stopCatInPlace(now) {
             if (!cat) return;
-            const reach = cat._ && cat._.facts ? cat._.facts.reach : 41.8;
-            const yaw = cat._ ? cat._.yaw : -Math.PI / 4;
-            const rx = clamp(catX + reach * scale * Math.sin(yaw), 0, vpWidth);
-            const ry = clamp(catY + reach * scale * sin * Math.cos(yaw), 0, vpHeight);
-            cat.pointerMove(rx, ry, now);
-            lastMove = {x: rx, y: ry};
+            const hs = getCatHotspot();
+            cat.pointerMove(hs.x, hs.y, now);
+            lastMove = {x: hs.x, y: hs.y};
         }
 
         function spawnToolYarn(now) {
@@ -347,6 +383,8 @@
                 applyTuneForMode(mode);
                 if (mode === 'paused') {
                     roam.reset();
+                    if (playPacer) playPacer.reset(undefined, undefined, false);
+                    restPawPendingFlop = false;
                     stopLoop();
                     draggingCat = false;
                     clearYarn();
@@ -368,9 +406,14 @@
                     transientRemaining = 0;
                     alertTimer = 0;
                     lastMove = null;
+                    restPawPendingFlop = false;
                     ctx.clearRect(0, 0, 300, 300);
                     if (cat) resetCatAtCurrentPos(now);
                     else ensureCat(undefined, undefined, now);
+                    if (playPacer) {
+                        const hs = mode === 'play' && cat ? getCatHotspot() : {x: undefined, y: undefined};
+                        playPacer.reset(hs.x, hs.y, false);
+                    }
                 } else {
                     ensureCat(undefined, undefined, now);
                     if (cat) cat.setScale(scale);
@@ -610,6 +653,51 @@
             emitPos(dragX, dragY - 6 * scale, 'dangling');
         }
 
+        function stepPlayPacer(subDt, tCursor) {
+            if (!cat || !playPacer || !playPacer.isActive()) return;
+            const prevState = playPacer.state;
+            const hs = getCatHotspot();
+            const res = playPacer.step(subDt, {
+                scale,
+                width: vpWidth,
+                height: vpHeight,
+                catX,
+                catY,
+                hotspotX: hs.x,
+                hotspotY: hs.y,
+                heldYarn: held,
+                poseState: cat.state || lastPoseState
+            });
+            if (res.trigger === 'lieDown') {
+                stopCatInPlace(tCursor);
+                cat.trigger('lieDown');
+                restPawPendingFlop = false;
+            } else if (res.trigger === 'wake') {
+                restPawPendingFlop = false;
+                cat.trigger('wake');
+            } else if (prevState === 'waking' && res.state === 'chasing') {
+                stopCatInPlace(tCursor);
+                cat.trigger('idle');
+                const freshHs = getCatHotspot();
+                if (typeof playPacer.anchor === 'function') playPacer.anchor(freshHs.x, freshHs.y);
+            } else if (res.shouldMove) {
+                if (res.state === 'chasing' && (cat.state === 'sleep' || cat.state === 'lieDown' || cat.state === 'wake')) {
+                    stopCatInPlace(tCursor);
+                    cat.trigger('idle');
+                    const freshHs = getCatHotspot();
+                    if (typeof playPacer.anchor === 'function') playPacer.anchor(freshHs.x, freshHs.y);
+                } else {
+                    cat.pointerMove(res.guideX, res.guideY, tCursor);
+                    lastMove = {x: res.guideX, y: res.guideY};
+                }
+            }
+            if (res.state === 'resting' && restPawPendingFlop && cat.state === 'idle' && res.restRemainingSec > 0.8) {
+                restPawPendingFlop = false;
+                stopCatInPlace(tCursor);
+                cat.trigger('lieDown');
+            }
+        }
+
         function stepSimulation(totalDt, now) {
             if (draggingCat) return null;
             ensureCat(undefined, undefined, now);
@@ -620,6 +708,7 @@
                 const subDt = Math.min(0.05, rem);
                 tCursor += subDt * 1000;
                 if (mode === 'work') stepWorkAgent(subDt, tCursor);
+                else if (mode === 'play') stepPlayPacer(subDt, tCursor);
                 p = cat.update(subDt, tCursor);
                 catX = p.x;
                 catY = p.y;
@@ -699,13 +788,37 @@
             if (!cat) {
                 cat = attachCatListeners(CatControllerRef.create({x, y, scale}));
                 cat.setBounds(vpWidth, vpHeight);
-                catX = x;
-                catY = y;
+                catX = cat._ && cat._.root ? cat._.root.x * scale : x;
+                catY = cat._ && cat._.root ? cat._.root.z * scale * sin : y;
                 last = now - 16;
                 lastSim = now - 16;
+                if (playPacer) {
+                    const hs = getCatHotspot();
+                    playPacer.reset(hs.x, hs.y, false);
+                }
                 ensureLoop();
             }
             cat.setScale(scale);
+            if (mode === 'play' && playPacer && playPacer.isActive()) {
+                playPacer.setRawTarget(x, y);
+                if (action === 'drag' && !held) {
+                    const st = playPacer.getState();
+                    beginYarn(st.hasGuide ? st.guideX : x, st.hasGuide ? st.guideY : y, scale);
+                }
+                if (action === 'drop' && held) releaseYarn(now);
+                if (action === 'drag' || action === 'drop') return;
+                if (action === 'scroll') {
+                    cat.scroll(dx, dy, now);
+                } else if (action) {
+                    const st = playPacer.getState();
+                    const hs = getCatHotspot();
+                    const px = st.hasGuide ? st.guideX : hs.x;
+                    const py = st.hasGuide ? st.guideY : hs.y;
+                    if (st.state === 'resting') restPawPendingFlop = true;
+                    cat.press(action, px, py, now);
+                }
+                return;
+            }
             if (!lastMove || x !== lastMove.x || y !== lastMove.y) {
                 cat.pointerMove(x, y, now);
                 lastMove = {x, y};
@@ -721,6 +834,8 @@
             if (mode !== 'work') return;
             roam.suspend();
             roam.notifyInteraction();
+            if (playPacer) playPacer.reset(undefined, undefined, false);
+            restPawPendingFlop = false;
             clearToolYarn();
             if (cat) {
                 cat.setLoading(false);
@@ -759,6 +874,8 @@
             lastMove = {x: hx, y: hy};
             roam.reset(dropX, dropY);
             roam.notifyInteraction();
+            if (playPacer) playPacer.reset(hx, hy, false);
+            restPawPendingFlop = false;
             if (mode === 'work') {
                 applyAgentStateNow(nowFn());
                 ensureLoop();
@@ -783,8 +900,11 @@
             stopLoop();
             draggingCat = false;
             roam.reset();
+            if (playPacer) playPacer.reset(undefined, undefined, false);
+            restPawPendingFlop = false;
             clearYarn();
             clearToolYarn();
+            CatControllerRef.TUNE.runOn = DEFAULT_RUN_ON;
             cat = lastMove = null;
             lastPoseState = 'idle';
             ctx.clearRect(0, 0, 300, 300);
@@ -817,6 +937,7 @@
                 alertSeq: agentSeq,
                 poseState: lastPoseState,
                 roamState: roam.state,
+                playPacerState: playPacer ? playPacer.getState() : null,
                 targetFps: targetFpsForCurrentState(),
                 draggingCat,
                 catX,
@@ -845,6 +966,7 @@
             stepTestFrame,
             getTestState,
             roam,
+            playPacer,
             get held() { return held; },
             get grabbed() { return grabbed; },
             get yarn() { return yarn; },
@@ -855,7 +977,7 @@
         };
     }
 
-    const CatStageEngine = {create};
+    const CatStageEngine = {create, PlayPacer: (G.PlayPacer || (G.CatRoam && G.CatRoam.PlayPacer) || null)};
     G.CatStageEngine = CatStageEngine;
     if (typeof module !== 'undefined') module.exports = CatStageEngine;
 

@@ -79,7 +79,7 @@ function isExecutable(filePath, fsImpl) {
 export function ensureExecutableBinary(binaryPath, options = {}) {
   const {
     dshHome,
-    version = '1.2.0',
+    version = '1.3.0',
     platform = os.platform(),
     fsImpl = fs,
   } = options
@@ -156,7 +156,7 @@ export function createNativeCompanion(options = {}) {
   const {
     packageRoot,
     dshHome,
-    version = '1.2.0',
+    version = '1.3.0',
     platform = os.platform(),
     arch = os.arch(),
     release = os.release(),

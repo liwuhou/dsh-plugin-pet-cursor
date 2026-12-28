@@ -1,7 +1,7 @@
 (function (G) {
   'use strict'
 
-  var COAT_OPTIONS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit']
+  var COAT_OPTIONS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao']
   var MODE_OPTIONS = ['work', 'play', 'paused']
   var SCALE_OPTIONS = [0.55, 0.78, 1.16]
   var SCOPE_OPTIONS = ['screen', 'window']
@@ -64,7 +64,7 @@
         h(
           'div',
           {
-            className: 'dsh-pet-cursor-group' + (props.grid ? ' is-grid' : ''),
+            className: 'dsh-pet-cursor-group' + (props.grid ? (props.options.length > 8 ? ' is-grid is-grid-3' : ' is-grid') : ''),
             role: 'group',
             'aria-label': props.label,
           },
@@ -327,7 +327,7 @@
           var rect = triggerRef.current && triggerRef.current.getBoundingClientRect
             ? triggerRef.current.getBoundingClientRect()
             : { left: 12, top: window.innerHeight - 56, bottom: window.innerHeight - 20 }
-          var left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1280) - 292))
+          var left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1280) - 316))
           var bottom = Math.max(12, (window.innerHeight || 800) - rect.top + 8)
           setPosition({ left: left, bottom: bottom })
         }

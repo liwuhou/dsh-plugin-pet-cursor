@@ -6,7 +6,1065 @@ const CatRig = G.CatRig;
 const CatClips = G.CatClips;
 if (!CatPose || !CatRig || !CatClips) return;
 const {DEG, TAU} = CatClips.tools;
-const COAT_LIST = Object.freeze(["black", "orange", "dog", "pug", "dachshund", "hamster", "rabbit"]);
+const COAT_LIST = Object.freeze(["black", "orange", "dog", "pug", "dachshund", "hamster", "rabbit", "cola", "yuanbao"]);
+
+// The two portraits share the cat clips. Skin coordinates are in bone space,
+// so markings follow the spine, head and limbs through turns and squash.
+const sides = [-1, 1];
+const legs = ["legFL", "legFR", "legBL", "legBR"];
+const { sin, cos, PI, hypot } = Math;
+
+function ellipse(ctx, p, rx, ry, color, angle = 0) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, rx, ry, angle, 0, TAU);
+    ctx.fill();
+}
+
+function glow(ctx, p, rx, ry, color, angle = 0) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(angle);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, color);
+    g.addColorStop(1, color.slice(0, 7) + "00");
+    ctx.fillStyle = g;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+}
+
+// Trace the visible portion of a bone group against the rig's depth field.
+// Only refine edges. The contour clips vector paint, independent of the DPR.
+function onSkin(ctx, rig, mask, points, pad, hi, paint) {
+    const projected = points.map(rig.project);
+    const xs = projected.map(p => p.x),
+        ys = projected.map(p => p.y);
+    const step = hi ? 0.74 : 1.65;
+    const left = Math.min(...xs) - pad,
+        top = Math.min(...ys) - pad;
+    const cols = Math.ceil((Math.max(...xs) + pad - left) / step);
+    const rows = Math.ceil((Math.max(...ys) + pad - top) / step);
+    const inside = (x, y) => {
+        const surface = rig.depthAt(x, y, ~mask);
+        if (surface > -1e8) return surface >= rig.depthAt(x, y, mask);
+        // The rig softens the outer contour beyond the ellipsoid hull.
+        // Extend only toward the head, never across gaps between legs.
+        if (!(mask & (1 << rig.SKULL))) return false;
+        const u = x + (xs[0] - x) * 0.1,
+            v = y + (ys[0] - y) * 0.1;
+        return rig.depthAt(u, v, ~mask) > -1e8 && rig.depthAt(x, y, mask) < -1e8;
+    };
+    const prev = new Uint8Array(cols + 1);
+    const edges = new Map();
+    for (let j = 0; j <= rows; ++j) {
+        let west = 0,
+            nw = 0;
+        for (let i = 0; i <= cols; ++i) {
+            const x = left + i * step,
+                y = top + j * step;
+            const ne = prev[i],
+                se = +(i > 0 && j > 0 && i < cols && j < rows && inside(x, y));
+            if (i && j && (west !== se || ne !== se || nw !== se)) {
+                // Edges are keyed by their half-grid coordinates.
+                const key = 2 * (j * (cols + 1) + i);
+                const topEdge = key - 2 * (cols + 1),
+                    bottom = key;
+                const right = key + 1,
+                    leftEdge = key - 1;
+                const enter = [],
+                    exit = [];
+                function edge(a, b, k) {
+                    if (a !== b) (a ? enter : exit).push(k);
+                }
+                edge(nw, ne, topEdge);
+                edge(ne, se, right);
+                edge(se, west, bottom);
+                edge(west, nw, leftEdge);
+                for (let k = 0; k < enter.length; k++) edges.set(enter[k], exit[k]);
+            }
+            nw = ne;
+            prev[i] = west = se;
+        }
+    }
+    if (!edges.size) return;
+    ctx.save();
+    ctx.beginPath();
+    for (const [start] of edges) {
+        let k = start;
+        do {
+            const vertical = k % 2,
+                idx = k >> 1;
+            const x = left + (idx % (cols + 1)) * step,
+                y = top + Math.floor(idx / (cols + 1)) * step;
+            let lo = 0,
+                high = step;
+            const end = inside(x, y);
+            for (let b = 0; b < 4; b++) {
+                const d = (lo + high) / 2;
+                if (inside(x - (vertical ? 0 : d), y - (vertical ? d : 0)) === end) lo = d;
+                else high = d;
+            }
+            const u = x - (vertical ? 0 : high),
+                v = y - (vertical ? high : 0);
+            if (k === start) ctx.moveTo(u, v);
+            else ctx.lineTo(u, v);
+            const next = edges.get(k);
+            edges.delete(k);
+            k = next;
+        } while (k !== start);
+        ctx.closePath();
+    }
+    ctx.clip();
+    paint();
+    ctx.restore();
+}
+
+// A tapered ribbon on a curved surface. Clip at the silhouette normal,
+// never connecting two visible runs across the hidden side.
+function ribbon(ctx, sample, color, count = 30) {
+    const edge = [];
+    ctx.fillStyle = color;
+    for (let i = 0; i <= count; ++i) {
+        const pair = sample(i / count);
+        if (pair) {
+            if (!edge.length) {
+                ctx.beginPath();
+                ctx.moveTo(pair[0].x, pair[0].y);
+            } else ctx.lineTo(pair[0].x, pair[0].y);
+            edge.push(pair[1]);
+        }
+        if ((!pair || i === count) && edge.length) {
+            for (const p of edge.reverse()) ctx.lineTo(p.x, p.y);
+            ctx.fill();
+            edge.length = 0;
+        }
+    }
+}
+
+function catEars(blue) {
+    return (side, ear, hi) => {
+        const n = hi ? 12 : 7;
+        const a = -ear.pitch,
+            b = -side * ear.splay;
+        return Array.from({ length: n }, (_, j) => {
+            const t = j / (n - 1);
+            const h = (blue ? 12.8 : 19.6) * (1 - t);
+            const w = (blue ? 4.2 : 1.7) + (blue ? 5.85 : 8.6) * t ** 0.82;
+            return {
+                x: side * ((blue ? 17.9 : 13.7) + h * (blue ? 0.22 : 0.205)) - h * cos(a) * sin(b),
+                y: 11.2 + h * cos(a) * cos(b),
+                z: -1 + h * sin(a),
+                a,
+                b,
+                hw: w,
+                hh: blue ? 3.55 : 1.9,
+                th: 0.56 * w
+            };
+        });
+    };
+}
+
+function drawEars(ctx, s, pose, rig, blue) {
+    for (const sign of sides) {
+        const ear = sign > 0 ? pose.earL : pose.earR;
+        const rows = catEars(blue)(sign, ear, true);
+        const front = rig.project(s.headAxes.z).depth;
+        const tilt = front * cos(ear.pitch) + rig.project(s.headAxes.y).depth * sin(ear.pitch);
+        if (tilt < 0.28) continue;
+        const point = (i, u) => {
+            const r = rows[i],
+                z = r.th * 0.84;
+            return rig.project(
+                rig.hp(s, r.x + u * sign * r.hw, r.y + z * sin(ear.pitch), r.z + z * cos(ear.pitch))
+            );
+        };
+        const tip = point(1, 0),
+            a = point(9, -0.7),
+            b = point(9, 0.64);
+        const m = point(5, 0);
+        if (rig.depthAt(m.x, m.y, (1 << rig.EARL) | (1 << rig.EARR)) > m.depth + 1) continue;
+        ctx.save();
+        ctx.globalAlpha *= rig.smooth(tilt, 0.28, 0.55);
+        const grad = ctx.createLinearGradient(tip.x, tip.y, b.x, b.y);
+        grad.addColorStop(0, blue ? "#4A4C5B" : "#424241");
+        grad.addColorStop(1, blue ? "#AA909C" : "#C7BBB1");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        const q = (p, t) => ctx.quadraticCurveTo(p.x, p.y, t.x, t.y);
+        ctx.moveTo(a.x, a.y);
+        q(point(0, -0.45), tip);
+        q(point(0, 0.66), b);
+        q(point(5, 0), a);
+        ctx.fill();
+        if (!blue) {
+            ctx.strokeStyle = "#F7F5EA9E";
+            ctx.lineWidth = 0.53;
+            for (const j of [0, 1, 2]) {
+                ctx.beginPath();
+                const root = point(8 - j, -0.42);
+                ctx.moveTo(root.x, root.y);
+                q(point(5 - j, -0.32), point(5 - j, 0.35 - j * 0.09));
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+    }
+}
+
+// A fixed scatter in surface coordinates keeps the silver guard hairs
+// attached to the coat as the bones turn. Batch the two values separately.
+function ticking(ctx, sample, count = 2300) {
+    ctx.save();
+    ctx.lineWidth = 0.255;
+    for (const [offset, tone] of [
+        [1, "#272A2A1C"],
+        [2, "#FFFFEF2B"]
+    ]) {
+        ctx.strokeStyle = tone;
+        ctx.beginPath();
+        for (let i = offset; i < count; i += 2) {
+            const u = (1 + i * 0.754877666 + 0.024 * sin(i * 247)) % 1,
+                v = (1 + i * 0.569840291 + 0.036 * cos(i * 55)) % 1;
+            const pair = sample(u, v, 0.48 + 0.34 * sin(i * 73));
+            if (!pair) continue;
+            ctx.moveTo(pair[0].x, pair[0].y);
+            ctx.lineTo(pair[1].x, pair[1].y);
+        }
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+function paintTorso(ctx, s, rig, coat, blue, hi) {
+    const { add, nrm, sub, cross, project, spine, back, up } = rig;
+    const axis = nrm(sub(s.chest, s.pelvis));
+    const dorsal = back(s),
+        side = nrm(cross(dorsal, axis));
+    const r = (blue ? 18.6 : 13.6) * (1 + 0.27 * up(s)) * rig.clamp((28 / s._.sl) ** 0.25, 0.93, 1.13);
+    const normal = a => add(add(rig.V(0, 0, 0), dorsal, cos(a)), side, sin(a));
+    const at = (t, a) => project(add(spine(s, t), normal(a), r));
+    const belly = at(0.46, PI);
+    const direction = project(axis);
+    const angle = Math.atan2(direction.y, direction.x);
+
+    glow(ctx, at(0.42, 0), 36, 23, "#F9FBFF55", angle);
+    if (project(dorsal).depth < 0.79) {
+        glow(ctx, belly, 36, 22, blue ? coat.velvetLight : coat.cream, angle);
+        glow(ctx, belly, 28, 15, blue ? "#D1DAE582" : "#FFF8EBDD", angle);
+    }
+
+    if (blue) return;
+
+    glow(ctx, at(0.45, 0), 42, 24, "#454844B2", angle);
+    glow(ctx, project(s.chest), 27, 26, "#6F716E87", angle);
+    glow(ctx, at(0.52, PI), 37, 28, "#F1F1E7C5", angle);
+    const throat = nrm(sub(s.head, s.chest));
+    const forward = nrm(cross(side, throat));
+    const bib = project(add(s.chest, forward, r));
+    if (project(forward).depth > -0.2) glow(ctx, bib, 16, 18, coat.cream);
+
+    // The silver undercoat spans the joints. Fade the turn of each
+    // shoulder and haunch into the flank before clipping the ink.
+    for (const name of legs) {
+        const leg = s[name];
+        const center = project(leg._front ? s.chest : s.pelvis);
+        const hip = project(leg.hip);
+        const near = rig.smooth(hip.depth - center.depth, -6, 4);
+        if (!near) continue;
+        const joint = project(rig.lerpV(leg.hip, leg.knee, 0.28));
+        ctx.save();
+        ctx.globalAlpha *= near;
+        glow(ctx, joint, leg._front ? 13 : 16, 15, "#797D78A9");
+        ctx.restore();
+    }
+
+    onSkin(ctx, rig, 1 << rig.BODY, [s.pelvis, s.chest, s.neck], 28, hi, () =>
+        paintTabbyMarkings(ctx, s, rig, coat, hi, { at, normal, side, throat, forward, r })
+    );
+}
+
+function paintTabbyMarkings(ctx, s, rig, coat, hi, { at, normal, side, throat, forward, r }) {
+    const { project, add } = rig;
+    const ink = coat.blotch;
+    const visible = a => project(normal(a)).depth > -0.05;
+    // Unwrap the coat onto spine distance and angle from the dorsal line.
+    for (const sign of sides) {
+        ribbon(
+            ctx,
+            t => {
+                const a = sign * (0.42 + 0.038 * sin(PI * t));
+                const w = 0.083 + 0.065 * sin(PI * t);
+                return visible(a) && sides.map(k => at(1.31 * t - 0.18, a + k * w * sin(PI * t) ** 0.62));
+            },
+            coat.blotchSoft
+        );
+        ribbon(
+            ctx,
+            t => {
+                const a = sign * (0.06 + 1.68 * t);
+                const w = sin(PI * t) ** 0.52 * (0.153 - 0.071 * cos(4 * PI * t));
+                return (
+                    visible(a) && sides.map(k => at(0.966 - 0.09 * sin(PI * t) + 0.054 * sin(TAU * t) + k * w, a))
+                );
+            },
+            ink
+        );
+        // The open end curls toward the shoulder. Keep silver between flank and thigh.
+        ribbon(
+            ctx,
+            t => {
+                const phi = 0.27 + 5.06 * t;
+                const w = sin(PI * t) ** 0.47;
+                const a = sign * (1.424 + 0.65 * sin(phi) + 0.05 * sin(3 * phi));
+                return (
+                    visible(a) &&
+                    sides.map(k =>
+                        at(
+                            0.459 + (0.169 + k * (0.079 + 0.015 * sin(5 * phi)) * w) * cos(phi),
+                            a + sign * k * 0.22 * w * sin(phi)
+                        )
+                    )
+                );
+            },
+            ink,
+            48
+        );
+        ribbon(
+            ctx,
+            t => {
+                const a = sign * (1.21 + 0.45 * t);
+                const w = 0.05 * sin(PI * t) ** 0.55;
+                return visible(a) && sides.map(k => at(0.464 + 0.026 * cos(PI * t) + k * w, a));
+            },
+            ink
+        );
+        ribbon(
+            ctx,
+            t => {
+                const a = sign * (0.34 + 1.88 * t);
+                return visible(a) && sides.map(k => at(-0.06 + 0.1 * cos(PI * t) + k * 0.074 * sin(PI * t), a));
+            },
+            ink
+        );
+    }
+    ribbon(
+        ctx,
+        t =>
+            visible(0) &&
+            sides.map(k => at(-0.27 + 1.62 * t, k * (0.16 + 0.05 * cos(4 * PI * t)) * sin(PI * t) ** 0.45)),
+        ink
+    );
+    if (hi)
+        ticking(ctx, (u, v, length) => {
+            const a = 5 * (v - 0.5),
+                t = u * 1.29 - 0.14;
+            return visible(a) && [at(t, a), at(t - 0.063 * length, a + 0.08 * length * sin(a))];
+        });
+    // The chest rounds off the end of the spine. Its two arcs dip at the sternum.
+    if (hi && project(forward).depth > -0.2) {
+        ticking(
+            ctx,
+            (u, v, length) => {
+                const a = 3.36 * (u - 0.5);
+                const n = add(add(rig.V(0, 0, 0), forward, cos(a)), side, sin(a));
+                if (project(n).depth < 0) return;
+                const tuft = add(add(s.chest, n, r - 1.3), throat, v * 23 - 9);
+                return [project(tuft), project(add(tuft, throat, -2.1 * length))];
+            },
+            480
+        );
+    }
+    for (const d of [-1, 4.5]) {
+        ribbon(
+            ctx,
+            t => {
+                const a = 3.43 * (t - 0.5);
+                const n = add(add(rig.V(0, 0, 0), forward, cos(a)), side, sin(a));
+                const h = d + 5 * (1 - cos(a));
+                return (
+                    project(n).depth > -0.05 &&
+                    sides.map(k =>
+                        project(
+                            add(
+                                add(s.chest, n, r - 1.3),
+                                throat,
+                                h + k * (1.26 + 0.24 * cos(a * 7)) * sin(PI * t) ** 0.45
+                            )
+                        )
+                    )
+                );
+            },
+            d < 0 ? "#323330D9" : "#52524ECC"
+        );
+    }
+}
+
+function paintLeg(ctx, s, leg, rig, coat, blue, hi) {
+    const { project, sub, add, lerpV, bez, nrm, cross } = rig;
+    const end = project(leg.foot);
+
+    if (blue) {
+        glow(ctx, end, 13, 13, "#44526379");
+        glow(ctx, end, 8, 8, "#A8B5C391");
+    }
+    const u = project(rig.dir(s, leg.dir));
+    const pads = u.depth > 0.46 && leg.dir.y < -0.52;
+    if (!blue) {
+        const base = lerpV(leg.hip, leg._front ? s.chest : s.pelvis, 0.22);
+        const ctrl = lerpV(lerpV(leg.hip, leg.paw, 0.5), leg.knee, 1.7);
+        const knee = project(leg.knee);
+        const tilt = Math.atan2(end.y - knee.y, end.x - knee.x);
+        glow(ctx, knee, 12, 9, "#73756F75", tilt);
+        glow(ctx, end, 16, 11, coat.pawShade, tilt);
+        glow(ctx, { x: end.x - 1.1, y: end.y - 1.6 }, 7.6, 6.8, "#D0D0C9C0", tilt);
+        for (const t of leg._front ? [0.35, 0.57, 0.81] : [0.4, 0.65]) {
+            const center = bez(base, ctrl, leg.paw, t);
+            const dir = nrm(sub(bez(base, ctrl, leg.paw, t + 0.03), bez(base, ctrl, leg.paw, t - 0.03)));
+            const right = nrm(cross(dir, rig.V(0, rig.SE, rig.CE)), rig.V(1, 0, 0));
+            const front = cross(right, dir);
+            const radius = leg._front ? 5.6 : 7.6 - 2.4 * t;
+            ribbon(
+                ctx,
+                f => {
+                    const a = (f - 0.5) * PI;
+                    const p = add(add(center, right, (radius + 1.4) * sin(a)), front, radius * cos(a));
+                    const w = t > 0.8 ? 0.52 : 1.58;
+                    const fringe = 0.14 * cos(13 * a + 5 * t) + 0.36 * sin(4 * a);
+                    return sides.map(k => project(add(p, dir, k * w * (1 + 0.17 * cos(5 * a)) + fringe)));
+                },
+                t > 0.8 ? "#4648438A" : "#2B2C2BDB",
+                36
+            );
+        }
+
+        if (hi) {
+            const hip = project(leg.hip);
+            const axis = Math.atan2(hip.y - end.y, hip.x - end.x);
+            ticking(
+                ctx,
+                (u, v, length) => {
+                    const mid = project(bez(base, ctrl, leg.paw, u));
+                    const x = mid.x + (v - 0.5) * 12.5 * sin(axis),
+                        y = mid.y - (v - 0.5) * 12.5 * cos(axis);
+                    return [
+                        { x, y },
+                        { x: x - 2 * length * cos(axis), y: y - 2 * length * sin(axis) }
+                    ];
+                },
+                180
+            );
+        }
+        if (!pads) {
+            const wrist = project(bez(base, ctrl, leg.paw, 0.86));
+            for (const k of sides) {
+                ellipse(ctx, { x: wrist.x + 2.5 * k, y: wrist.y + 0.9 * k }, 1.1, 0.42, coat.smoke, 0.37 * k);
+            }
+        }
+    }
+    if (pads) {
+        const pad = blue ? "#494555" : "#79545A";
+        ellipse(ctx, end, 2.15, 1.65, pad);
+        for (const k of [-1, 0, 1])
+            ellipse(ctx, { x: end.x + k * 2.22, y: end.y - 2.8 + 0.6 * k * k }, 0.86, 1, pad);
+    } else if ((blue ? u.depth > 0.53 : u.depth > -0.08) && Math.abs(leg.dir.y) < 0.5) {
+        ctx.strokeStyle = blue ? "#3F45599E" : "#454740D9";
+        ctx.lineWidth = blue ? 0.54 : 0.61;
+        ctx.beginPath();
+        for (const k of sides) {
+            const x = end.x + u.x * (blue ? 3 : 4.5) + (blue ? 1.43 : 1.52 - 0.58 * Math.abs(u.x)) * k,
+                y = end.y + u.y * (blue ? 3 : 2.6);
+            ctx.moveTo(x, y);
+            ctx.quadraticCurveTo(x - 0.24 * k, y + 1.1, x + 0.16 * k, y + 2.2);
+        }
+        ctx.stroke();
+    }
+}
+
+function paintTail(ctx, s, rig, coat, blue) {
+    const p = s.tail.map(rig.project);
+    ctx.lineCap = "round";
+    if (!blue) {
+        for (const i of [1, 3, 5, 7, 9]) {
+            const a = p[i],
+                b = p[i + 1];
+            const angle = Math.atan2(b.y - a.y, b.x - a.x);
+            const d = hypot(b.x - a.x, b.y - a.y);
+            ellipse(
+                ctx,
+                { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+                d * (i === 9 ? 0.43 : 0.58) + 0.46,
+                s._.tr(i) + 3.2,
+                coat.blotch,
+                angle
+            );
+        }
+        ctx.strokeStyle = coat.blotch;
+        ctx.lineWidth = 6.6;
+        ctx.beginPath();
+        ctx.moveTo(p[11].x, p[11].y);
+        ctx.lineTo(p[12].x, p[12].y);
+        ctx.stroke();
+    }
+
+    if (blue) glow(ctx, p[10], 16, 14, "#DCE6F939");
+}
+
+function portrait(ctx, s, pose, rig, { coat, hi }) {
+    const blue = !!coat.velvetLight;
+    const { project } = rig;
+    ctx.lineCap = ctx.lineJoin = "round";
+    paintTorso(ctx, s, rig, coat, blue, hi);
+    legs.forEach((name, i) => {
+        const l = s[name];
+        if (blue) {
+            const p = project(l.foot);
+            if (rig.depthAt(p.x, p.y, 1 << (i + 1)) < p.depth + 3) paintLeg(ctx, s, l, rig, coat, blue, hi);
+        } else
+            onSkin(ctx, rig, 1 << (i + 1), [l.hip, l.knee, l.foot], 13, hi, () =>
+                paintLeg(ctx, s, l, rig, coat, blue, hi)
+            );
+    });
+    onSkin(ctx, rig, 1 << rig.TAIL, s.tail, 8, hi, () => paintTail(ctx, s, rig, coat, blue));
+
+    const head = (1 << rig.SKULL) | (1 << rig.EARL) | (1 << rig.EARR);
+    onSkin(ctx, rig, head, [s.head], 34, hi, () => paintHead(ctx, s, pose, rig, coat, blue, hi));
+}
+
+function paintHead(ctx, s, pose, rig, coat, blue, hi) {
+    const { project, decal, smooth, DIM } = rig;
+    const eyes = pose.eyes;
+    const p = project(s.head);
+    const shade = ctx.createRadialGradient(p.x - 4, p.y - 8, 1, p.x, p.y, blue ? 28 : 22);
+    shade.addColorStop(0, blue ? "#929BA7" : "#E6E5DC");
+    shade.addColorStop(0.56, blue ? coat.fur : "#C4C6BF");
+    shade.addColorStop(1, blue ? "#6F7783" : "#90938F");
+    ctx.fillStyle = shade;
+    ctx.fillRect(p.x - 35, p.y - 35, 70, 70);
+
+    const front = decal(s, 0, 0);
+    function pt(d, x, y) {
+        const q = d(x, y);
+        return { x: q.u, y: q.v };
+    }
+    if (!blue) {
+        const [rx, ry, rz] = DIM.skull;
+        // Parametrize both the M and crown on the same ellipsoid so the
+        // outer stripes meet the two peaks at every viewing angle.
+        const view = [s.headAxes.x, s.headAxes.y, s.headAxes.z].map(axis => project(axis).depth);
+        const crown = (x, a) => project(rig.hp(s, rx * sin(x), ry * cos(x) * sin(a), rz * cos(x) * cos(a)));
+        const visible = (x, a) => view[0] * sin(x) + cos(x) * (view[1] * sin(a) + view[2] * cos(a)) > -0.02;
+        const peakX = 0.19,
+            peakA = 0.91;
+        if (front(0, 5).f > 0) {
+            glow(ctx, pt(front, 0, 5), 10, 17, coat.silver);
+            glow(ctx, pt(front, 0, -4), 4, 8, "#9B989290");
+        }
+        // Pale spectacles, a smoky mask and an ivory muzzle around the nose.
+        for (const k of sides) {
+            const side = decal(s, k * 0.66, 0.04);
+            if (side(0, 0).f <= 0) continue;
+            glow(ctx, pt(side, 0, -2), 17, 14, "#454645D5");
+            glow(ctx, pt(side, k * 5, 6), 11, 9, "#6A6E6B7B");
+            glow(ctx, pt(side, -k * 3, 5), 11, 6, coat.silver);
+            glow(ctx, pt(side, -k * 2, -4), 10, 4.5, coat.silver);
+            const eye = decal(s, k * DIM.eyeAz, DIM.eyeEl);
+            if (eye(0, 0).f < 0.15) continue;
+            ribbon(
+                ctx,
+                t => {
+                    const x = k * (2 * t - 1) * 7.8;
+                    return sides.map(j => pt(eye, x, k * x * 0.14 - (6.85 + j * 1.4) * sin(PI * t) ** 0.62));
+                },
+                "#FCFBF1DD",
+                20
+            );
+            ribbon(
+                ctx,
+                t => {
+                    const x = k * (2 * t - 1) * 8.2;
+                    return sides.map(j => pt(eye, x, k * x * 0.12 + (6.9 + j * 1.3) * sin(PI * t) ** 0.64));
+                },
+                "#FAF9F0C9",
+                20
+            );
+        }
+        for (const k of [-1, 0, 1]) {
+            ribbon(
+                ctx,
+                t => {
+                    const start = k ? peakA - 0.07 : 0.87;
+                    const a = start + t * (2.96 - start);
+                    const x = k * (peakX + 0.09 * sin(PI * t) - 0.023 * sin(7 * PI * t));
+                    const taper = (1 - t ** 8) * (k ? 1 : Math.min(1, 12 * t));
+                    const w = (0.031 + 0.036 * sin(PI * t) ** 0.68 + 0.008 * cos(12 * PI * t)) * taper;
+                    return visible(x, a) && sides.map(j => crown(x + j * w, a));
+                },
+                coat.blotch,
+                46
+            );
+        }
+        for (const k of sides) {
+            ribbon(
+                ctx,
+                t => {
+                    const x = k * peakX * t;
+                    const a = 0.465 + (peakA - 0.465) * t + 0.023 * sin(TAU * t);
+                    return visible(x, a) && sides.map(j => crown(x, a + j * (0.066 + 0.014 * cos(4 * PI * t))));
+                },
+                coat.blotch
+            );
+            ribbon(
+                ctx,
+                t => {
+                    const x = k * (peakX + 0.075 * t + 0.013 * sin(3 * PI * t));
+                    const a = peakA - 0.71 * t;
+                    return (
+                        visible(x, a) &&
+                        sides.map(j => crown(x + j * (0.038 - 0.021 * t + 0.007 * cos(4 * PI * t)), a))
+                    );
+                },
+                coat.blotch
+            );
+            // Narrow broken stripes either side of the bridge, flaring to the temples.
+            for (const outer of [false, true]) {
+                ribbon(
+                    ctx,
+                    t => {
+                        const x =
+                            k *
+                            (outer
+                                ? 0.34 + 0.14 * t + 0.037 * sin(TAU * t)
+                                : 0.09 + 0.048 * t + 0.008 * sin(TAU * t));
+                        const a = outer ? 0.48 + 1.52 * t : 0.007 + 0.46 * t;
+                        const w = (outer ? 0.043 : 0.023) * sin(PI * t) ** 0.57 * (1 + 0.23 * sin(5 * PI * t));
+                        return visible(x, a) && sides.map(j => crown(x + j * w, a));
+                    },
+                    outer ? coat.blotchSoft : "#2D2D2C"
+                );
+            }
+            for (const lower of [false, true]) {
+                ribbon(
+                    ctx,
+                    t => {
+                        const a = k * ((lower ? 0.54 : 0.68) + (lower ? 0.85 : 0.68) * t);
+                        const el = lower
+                            ? -0.12 - 0.15 * sin(PI * t) - 0.1 * t
+                            : 0.17 - 0.11 * sin(PI * t) + 0.17 * t;
+                        const d = decal(s, a, el);
+                        return (
+                            d(0, 0).f > -0.02 &&
+                            sides.map(j =>
+                                pt(
+                                    d,
+                                    0,
+                                    j *
+                                        ((lower ? 0.35 : 0.65) + 0.73 * sin(PI * t) + 0.11 * sin(8 * PI * t)) *
+                                        (1 - t ** 2.2)
+                                )
+                            )
+                        );
+                    },
+                    lower ? "#42433DB3" : "#2B2C28BE"
+                );
+            }
+        }
+        if (hi)
+            ticking(ctx, (u, v, length) => {
+                const x = (u - 0.5) * 2.76,
+                    a = 4.3 * v - 1.18;
+                return (
+                    visible(x, a) && [
+                        crown(x, a),
+                        crown(x + 0.088 * sin(2 * x) * length, a + 0.088 * length * sin(2 * a))
+                    ]
+                );
+            });
+    }
+
+    for (const k of sides) {
+        const cheek = decal(s, k * 0.41, -0.31);
+        if (cheek(0, 0).f > 0) {
+            glow(ctx, pt(cheek, k * 4, -1), blue ? 12 : 8, blue ? 9 : 7, blue ? coat.velvetLight : "#ECEAE4E0");
+            glow(ctx, pt(cheek, -k * 3, -0.6), 7, 6, blue ? "#DFE8F4BF" : "#FFFFF4EC");
+        }
+    }
+    drawEars(ctx, s, pose, rig, blue);
+    if (front(0, -14).f > 0) glow(ctx, pt(front, 0, -14), 8, 5, blue ? "#C7D1DD75" : "#FFF9F0D0");
+    const alpha = ctx.globalAlpha;
+    paintEyes(ctx, s, rig, eyes, coat, blue, pt);
+    const facing = front(0, -5).f;
+    ctx.globalAlpha = alpha * smooth(facing, -0.2, 0.06);
+    if (ctx.globalAlpha < 0.01) return;
+    const nose = (x, y) => {
+        const d = pt(front, x, -5.7 + y);
+        const v = project(s.headAxes.z);
+        const reach = 3.8 * Math.max(0, 1 - Math.abs(x) / 11);
+        return { x: d.x + reach * v.x, y: d.y + reach * v.y };
+    };
+    if (facing < 0.15) {
+        // At grazing angles only the projecting nose is still visible.
+        ellipse(ctx, nose(0, 0), 1.31, 1.4, blue ? "#23252A" : "#4D3335");
+        return;
+    }
+    const move = p => ctx.moveTo(p.x, p.y);
+    const curve = (p, t) => ctx.quadraticCurveTo(p.x, p.y, t.x, t.y);
+    ctx.strokeStyle = blue ? "#303641" : "#353134";
+    ctx.lineWidth = 0.72;
+    ctx.beginPath();
+    move(nose(0, -1));
+    curve(nose(0, -2), nose(0, -2.6));
+    if (pose.mouth.open < 0.1)
+        for (const k of sides) {
+            move(nose(0, -2.6));
+            curve(nose(k * 2.7, -5.8), nose(k * 5.4, -3));
+        }
+    ctx.stroke();
+    ctx.fillStyle = blue ? "#23252A" : "#A85D5D";
+    ctx.strokeStyle = "#1E1B1A";
+    ctx.lineWidth = blue ? 0.42 : 0.86;
+    ctx.beginPath();
+    move(nose(0, -1.9));
+    curve(nose(-5.7, 1.95), nose(0, 1.4));
+    curve(nose(5.7, 1.95), nose(0, -1.9));
+    ctx.fill();
+    ctx.stroke();
+    ellipse(ctx, nose(-0.52, 0.56), 0.58, 0.22, "#FFFFFF55");
+    for (const k of sides) {
+        if (decal(s, k * 0.56, -0.3)(0, 0).f < 0.28) continue;
+        for (const [x, y] of [
+            [4, 0],
+            [6, -0.85],
+            [4, -1.7]
+        ])
+            ellipse(ctx, nose(k * x, y), 0.37, 0.37, "#303039AA");
+
+        for (const j of blue ? [0, 1] : [0, 1, 2]) {
+            ctx.strokeStyle = blue ? "#E7ECF489" : "#FFFEF7E0";
+            ctx.lineWidth = 0.41;
+            ctx.beginPath();
+            move(nose(k * 7, -1 - j * 1.85));
+            curve(nose(k * 17, 1 - 3 * j), nose(k * (blue ? 33 : 31 - j * 3), -1 - j * 5.7));
+            ctx.stroke();
+        }
+    }
+}
+
+function paintEyes(ctx, s, rig, eyes, coat, blue, pt) {
+    const { decal, smooth, DIM } = rig;
+    const alpha = ctx.globalAlpha;
+    for (const k of sides) {
+        const eye = decal(s, k * DIM.eyeAz, DIM.eyeEl);
+        const f = eye(0, 0).f;
+        if (f <= 0.04) continue;
+        ctx.globalAlpha = alpha * smooth(f, 0.04, 0.24);
+        const r = DIM.eyeR,
+            open = Math.min(1.06, eyes.open) * (1 - eyes.happy);
+        const edge = (a, b) => {
+            const x = r * cos(a),
+                y = r * sin(a) * b;
+            return pt(eye, x, y + (blue ? 0 : k * x * 0.18));
+        };
+        const line = (points, color, width) => {
+            ctx.strokeStyle = color;
+            rig.strokeDecal(ctx, points, false, width, 0.65);
+        };
+        if (eyes.dizzy > 0.5) {
+            line(
+                Array.from({ length: 44 }, (_, j) => {
+                    const a = j * 0.3 + eyes.phase;
+                    return eye(((k * r * j) / 43) * cos(a), ((r * j) / 43) * sin(a));
+                }),
+                coat.lid,
+                1.65
+            );
+            continue;
+        }
+        if (open < 0.23) {
+            line(
+                Array.from({ length: 18 }, (_, j) => {
+                    const t = j / 8.5 - 1;
+                    return eye(r * t, (eyes.happy > 0.45 ? 1 : -1) * (1 - t * t) * 2.75);
+                }),
+                coat.lid,
+                1.65
+            );
+            continue;
+        }
+        const top = edge(PI / 2, open),
+            bottom = edge(-PI / 2, open);
+        const iris = ctx.createLinearGradient(top.x, top.y, bottom.x, bottom.y);
+        iris.addColorStop(0, blue ? "#965225" : "#677A56");
+        iris.addColorStop(0.55, coat.eye);
+        iris.addColorStop(1, blue ? "#FFE38A" : "#E4EBCF");
+        const cen = pt(eye, 0, 0);
+        glow(ctx, cen, r * 1.2, r * 1.24, "#17192475");
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < 48; i++) {
+            const q = edge((TAU * i) / 48, open * (blue ? 1 : 0.77));
+            if (i) ctx.lineTo(q.x, q.y);
+            else ctx.moveTo(q.x, q.y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = iris;
+        ctx.fill();
+        ctx.strokeStyle = coat.lid;
+        ctx.lineWidth = blue ? 0.97 : 0.94;
+        ctx.stroke();
+        ctx.clip();
+        const x = eyes.lookX * 1.7 - k * 0.32,
+            y = eyes.lookY * 1.7 + 0.42;
+        ctx.fillStyle = coat.pupil;
+        ctx.beginPath();
+        for (let i = 0; i < 36; i++) {
+            const a = (TAU * i) / 36;
+            const q = pt(eye, x + r * (blue ? 0.51 : 0.46) * cos(a), y + r * 0.82 * sin(a));
+            if (i) ctx.lineTo(q.x, q.y);
+            else ctx.moveTo(q.x, q.y);
+        }
+        ctx.fill();
+        ellipse(ctx, pt(eye, x - 1.6, y + 2.4), blue ? 1.27 : 0.91, blue ? 1.27 : 0.91, "#FFF");
+        ellipse(ctx, pt(eye, x + 1.85, y - 2.55), 0.52, 0.52, "#FFFFFFD9");
+        ctx.restore();
+    }
+}
+
+function buildPose(pose, blue) {
+    const p = CatClips.tools.clone(pose);
+    const standing = CatClips.tools.ss(16, 25, p.pelvis.y);
+    p.head.pitch -= 0.235 * (1 - p.eyes.dizzy);
+    p.head.z += blue ? 3.5 : 5.2;
+    p.pelvis.z -= standing * (blue ? 3.6 : 7.2);
+    // Lift the withers and head together only when weight is on the feet.
+    const grounded = standing * (p.tail.ground ?? 1);
+    const upright = grounded * CatClips.tools.ss(14, 28, p.chest.y);
+    p.chest.y += upright * (blue ? 7.2 : 3.8);
+    p.head.y += upright * (blue ? 13.8 : 6.8);
+    if (!blue) {
+        p.legBR.z -= 5 * standing;
+        p.legBL.z -= 5 * standing;
+    } else {
+        p.legBL.x += 2.3 * upright;
+        p.legBR.x -= 2.3 * upright;
+        p.legBL.z -= 5 * upright;
+        p.legBR.z -= 5 * upright;
+        p.pelvis.y += 3 * upright - standing * 2.95;
+        p.chest.y -= standing * 2.35;
+        p.head.y -= standing * 4.3;
+    }
+    if (p.tail.ground) {
+        p.tail.lift -= grounded * (blue ? 1.55 : 1.43);
+        p.tail.side += grounded * 0.47;
+        p.tail.curlUp += grounded * 0.36;
+    }
+    return p;
+}
+
+CatRig.addAnimal("cat_cola", {
+    coats: {
+        cola: {
+            label: "Silver Tabby (Cola)",
+            fur: "#C8CCD0",
+            rim: "#595E66",
+            cream: "#ECEAE4",
+            blotch: "#1C1D20",
+            blotchSoft: "#555654",
+            smoke: "#454843AF",
+            pawShade: "#858987",
+            silver: "#F2F1E9",
+            eye: "#B4C692",
+            lid: "#181A1C",
+            pupil: "#101214",
+            spin: [
+                [255, 255, 255],
+                [89, 94, 102]
+            ],
+            mouth: "#71363C"
+        }
+    },
+    head: 0.85,
+    dim: { skull: [24.4, 19.6, 21.8], eyeAz: 0.498, eyeEl: 0.12, eyeR: 6.35, tailLen: 47, tailR1: 2.65 },
+    body: {
+        pelvis: [14, 18.2],
+        mid: [13.5, 18],
+        chest: [14, 16],
+        front: [6.2, 5.4],
+        back: [
+            [7.6, 10],
+            [6, 8.2]
+        ],
+        paw: 4.45,
+        foot: [4.35, 6.7, 4.85]
+    },
+    skull: () => [[{ x: 0, y: -12, z: 7, r: [12.4, 10.4, 13.2] }], [{ x: 0, y: -7, z: 17.5, r: [9.3, 7, 8] }]],
+    pose: p => buildPose(p, false),
+    ears: catEars(false),
+    eyes: false,
+    paint: portrait
+});
+
+CatRig.addAnimal("cat_yuanbao", {
+    coats: {
+        yuanbao: {
+            label: "British Blue (Yuanbao)",
+            fur: "#7B828C",
+            rim: "#4A505A",
+            velvetLight: "#9AA1AB",
+            eye: "#DFA53D",
+            lid: "#353942",
+            pupil: "#151619",
+            spin: [
+                [255, 255, 255],
+                [74, 80, 90]
+            ],
+            mouth: "#582B38",
+            behavior: {
+                roam: {
+                    runChance: 0.05,
+                    walkSpeed: 72,
+                    runSpeed: 215,
+                    maxStepDist: 145,
+                    pauseMinSec: 14,
+                    pauseMaxSec: 28,
+                    pauseActions: ["lieDown", "lieDown", "roll", "roll", "sit", "look"],
+                    sleepAfterSec: 16,
+                    sleepMinSec: 150,
+                    sleepMaxSec: 260
+                },
+                play: {
+                    walkOnly: true,
+                    maxChaseSpeed: 95,
+                    staminaMinSec: 5.0,
+                    staminaMaxSec: 9.0,
+                    restMinSec: 3.5,
+                    restMaxSec: 6.0
+                }
+            }
+        }
+    },
+    head: 0.88,
+    earMelt: 2.3,
+    dim: {
+        skull: [30.4, 20.8, 22.2],
+        eyeAz: 0.53,
+        eyeEl: 0.122,
+        eyeR: 6.95,
+        thigh: 10.4,
+        shin: 9.8,
+        upper: 9.5,
+        fore: 9.5,
+        tailLen: 47,
+        tailR0: 5.9,
+        tailR1: 4.4
+    },
+    body: {
+        pelvis: [19.7, 23],
+        mid: [22.4, 24.2],
+        chest: [19.25, 19.6],
+        neck: [14.4, 14.2],
+        front: [8.4, 7.3],
+        back: [
+            [10.2, 13.6],
+            [8.4, 10.6]
+        ],
+        paw: 5.6,
+        foot: [4.85, 7.4, 6.15]
+    },
+    skull: pose => [
+        [{ x: 0, y: -10, z: 4, r: [24, 13, 18] }],
+        [{ x: 0, y: -7, z: 17, r: [10, 7.6, 8] }],
+        ...sides.map(k => [{ x: k * 16.8, y: -6.9, z: 4, r: [15.8, 15.3, 15.4] }]),
+        // Carry the skull outline through the root of each ear.
+        ...sides.map(k => {
+            const rows = catEars(true)(k, k > 0 ? pose.earL : pose.earR, false);
+            return [rows[0], rows[3], rows[6]].map(({ x, y, z, hw, hh, th }) => ({ x, y, z, r: [hw, hh, th] }));
+        })
+    ],
+    lumps(s, p, rig) {
+        const drop = CatClips.tools.ss(15, 24, p.pelvis.y) * (p.tail.ground ?? 1);
+        return [
+            [
+                {
+                    p: rig.add(rig.spine(s, 0.5 - 0.05 * drop), rig.back(s), -3.5 - 4.8 * drop),
+                    r: 18 + 4 * rig.up(s) + 6.0 * drop
+                }
+            ]
+        ];
+    },
+    pose: p => buildPose(p, true),
+    ears: catEars(true),
+    eyes: false,
+    paint: portrait
+});
+
+// Clear the hanging belly with the hind paws and keep the tail behind the hips.
+function suspended(base, t, yaw, blue) {
+    const p = base(t, yaw);
+    // Both paws face forward at the neutral crossing of the swing.
+    const { mix } = CatClips.tools;
+    const swing = sin(TAU * t);
+    const kick = swing * swing;
+    p.pelvis.x = 3.2 * swing;
+    p.pelvis.roll = 6 * DEG * swing;
+    for (const name of legs) {
+        const l = p[name],
+            front = name.startsWith("legF");
+        const sign = name.endsWith("L") ? 1 : -1;
+        l.x = mix(sign * (front ? 11 : 10.5), l.x, kick);
+        l.y = mix(front ? 18 : 4, l.y, kick);
+        l.z = mix(front ? 19 : -10, l.z, kick);
+        l.curl = mix(front ? 0.37 : 0.51, l.curl, kick);
+    }
+    p.head.y += 6;
+    p.chest.y += 4;
+    p.pelvis.z += blue ? 5 : 4;
+    p.root.pitch -= 0.14;
+    for (const l of [p.legBL, p.legBR]) {
+        l.z += blue ? 15 : 12;
+        l.y -= blue ? 6 : 4;
+    }
+    if (blue) {
+        p.legBL.x += 2;
+        p.legBR.x -= 2;
+        p.legFL.z += 6;
+        p.legFR.z += 6;
+        p.tail.side = 0.95 + 0.065 * sin(TAU * t);
+        p.tail.lift = -0.69;
+        p.tail.curlUp = 0.92;
+        p.tail.curlSide = -0.17;
+    } else {
+        p.tail.side -= 0.35;
+    }
+    return p;
+}
+CatClips.own.cat_cola = {
+    dangling: (t, yaw, base) => suspended(base, t, yaw, false)
+};
+CatClips.own.cat_yuanbao = {
+    dangling: (t, yaw, base) => suspended(base, t, yaw, true),
+    roll(t, yaw, base) {
+        const p = base(t, yaw);
+        const spread = (1 - cos(TAU * t)) * 0.5;
+        p.head.z += 25 * spread;
+        p.head.pitch += 0.37 * spread;
+        p.earL.pitch *= 1 - 0.89 * spread;
+        p.earR.pitch *= 1 - 0.89 * spread;
+        p.head.roll += 0.18 * spread;
+        p.pelvis.z -= 15 * spread;
+        p.tail.side -= 0.5 * spread;
+        p.tail.lift += 2 * spread;
+        p.tail.curlUp += 1.4 * spread;
+        p.tail.curlSide += 1.52 * spread;
+        for (const name of legs) {
+            const l = p[name];
+            l.x *= 1 + spread * 1.45;
+            l.z += (name.startsWith("legF") ? 2 : -20) * spread;
+            l.y -= 6 * spread;
+        }
+        return p;
+    }
+};
 
 function baseDangling(t) {
     const s1 = Math.sin(TAU * t);
@@ -106,6 +1164,15 @@ CatClips.clips.dangling = {
 if (!CatClips.names.includes("dangling")) CatClips.names.push("dangling");
 
 CatRig.COAT_LIST = COAT_LIST;
+for (const name of COAT_LIST) {
+    if (CatRig.COATS[name] && !Object.prototype.hasOwnProperty.call(CatRig.COATS[name], "behavior")) {
+        CatRig.COATS[name].behavior = null;
+    }
+}
+CatRig.getBehavior = function(coat) {
+    const entry = CatRig.COATS[coat] || CatRig.COATS[CatRig.coat];
+    return (entry && entry.behavior) || null;
+};
 CatRig.getBubbleWord = function(coat, loud) {
     const entry = CatRig.COATS[coat] || CatRig.COATS[CatRig.coat];
     const animal = (entry && entry.animal) || "cat";

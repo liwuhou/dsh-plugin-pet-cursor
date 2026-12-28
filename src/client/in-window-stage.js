@@ -73,6 +73,7 @@
     var engine = null
     var CatRigRef = null
     var CatClipsRef = null
+    var CatControllerRef = null
 
     var overlay = null
     var canvas = null
@@ -243,6 +244,20 @@
       }
     }
 
+    function syncRunOnForConfig(active) {
+      if (!CatControllerRef || !CatControllerRef.TUNE) return
+      var behavior = null
+      if (active && currentConfig.mode === 'play' && CatRigRef) {
+        if (typeof CatRigRef.getBehavior === 'function') {
+          behavior = CatRigRef.getBehavior(currentConfig.coat)
+        } else if (CatRigRef.COATS && CatRigRef.COATS[currentConfig.coat]) {
+          behavior = CatRigRef.COATS[currentConfig.coat].behavior || null
+        }
+      }
+      var walkOnlyPlay = !!(active && currentConfig.mode === 'play' && behavior && behavior.play && behavior.play.walkOnly)
+      CatControllerRef.TUNE.runOn = walkOnlyPlay ? 1e9 : 185
+    }
+
     function teardownStage() {
       detachPlayListeners()
       resetWorkPointerState()
@@ -261,6 +276,8 @@
         engine.stopCat()
         engine = null
       }
+      syncRunOnForConfig(false)
+      CatControllerRef = null
       initialized = false
       initPromise = null
       initEpoch += 1
@@ -399,6 +416,7 @@
         mountDom()
         CatRigRef = globals.CatRig
         CatClipsRef = globals.CatClips
+        CatControllerRef = globals.CatController || null
         syncCoatAndAnimal(CatRigRef, CatClipsRef, currentConfig.coat)
 
         engine = globals.CatStageEngine.create({
@@ -449,6 +467,7 @@
       engine.setConfig(Object.assign({}, currentConfig, {
         soundBubble: currentConfig.soundBubble !== false,
       }))
+      syncRunOnForConfig(true)
       engine.setAgentState(currentAgent)
       if (currentConfig.mode === 'play') {
         resetWorkPointerState()

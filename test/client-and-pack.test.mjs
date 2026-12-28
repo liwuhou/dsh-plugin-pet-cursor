@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { verifyTarball } from '../scripts/verify-pack.mjs'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const ALL_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit']
+const ALL_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao']
 const EXPECTED_ANIMALS = {
   black: { animal: 'cat', bubble: 'MEOW!' },
   orange: { animal: 'cat', bubble: 'MEOW!' },
@@ -19,6 +19,8 @@ const EXPECTED_ANIMALS = {
   dachshund: { animal: 'dachshund', bubble: 'WOOF!' },
   hamster: { animal: 'hamster', bubble: 'SQUEAK!' },
   rabbit: { animal: 'rabbit', bubble: 'THUMP!' },
+  cola: { animal: 'cat_cola', bubble: 'MEOW!' },
+  yuanbao: { animal: 'cat_yuanbao', bubble: 'MEOW!' },
 }
 
 function matchSimpleSelector(el, selector) {
@@ -329,7 +331,7 @@ function buildSyntheticTgz(entries, extraRaw = Buffer.alloc(0)) {
   return zlib.gzipSync(Buffer.concat(chunks))
 }
 
-test('client.js registration contract, locale parity (7 pets & 7 states), and CSS token purity', () => {
+test('client.js registration contract, locale parity (9 pets & 7 states), and CSS token purity', () => {
   const doc = createMockDocument()
   const { React } = createFakeReact()
   let registered = null
@@ -434,7 +436,7 @@ test('client.js registration contract, locale parity (7 pets & 7 states), and CS
   assert.equal(disposedLocale, true)
 })
 
-test('quick-popover.js renders all 7 pets, 3 modes, 3 scales, 2 scopes, toggles, and macOS < 14 notice', () => {
+test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scopes, toggles, and macOS < 14 notice', () => {
   const { React } = createFakeReact()
   const sandbox = { globalThis: null, module: { exports: {} } }
   sandbox.globalThis = sandbox
@@ -465,9 +467,12 @@ test('quick-popover.js renders all 7 pets, 3 modes, 3 scales, 2 scopes, toggles,
     const btn = nodes.find((n) => n.props?.['data-testid'] === `pet-cursor-coat-${coat}`)
     assert.ok(btn, `missing coat button for ${coat}`)
   }
-  const rabbitBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-coat-rabbit')
-  rabbitBtn.props.onClick()
-  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ coat: 'rabbit' }])
+  const yuanbaoBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-coat-yuanbao')
+  yuanbaoBtn.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ coat: 'yuanbao' }])
+  const coatGroup = nodes.find((n) => n.props?.role === 'group' && n.props?.['aria-label'] === 'section.coat')
+  assert.ok(coatGroup, 'missing coat group')
+  assert.ok(String(coatGroup.props.className).includes('is-grid-3'), `expected is-grid-3 class, got ${coatGroup.props.className}`)
 
   const screenBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-scope-screen')
   assert.equal(screenBtn.props.disabled, true)
@@ -476,7 +481,7 @@ test('quick-popover.js renders all 7 pets, 3 modes, 3 scales, 2 scopes, toggles,
   assert.ok(notice.children.includes('fallback.macosBelow14'))
 })
 
-test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 7 coats and supports drag/pet/play/pause', async () => {
+test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 9 coats and supports drag/pet/play/pause', async () => {
   const doc = createMockDocument()
   const winListeners = new Map()
   const sandbox = {
@@ -586,7 +591,7 @@ test('scripts/verify-pack.mjs passes valid tgz and rejects >8MiB, >64MiB, >=100B
   try {
     const validPath = path.join(dir, 'valid.tgz')
     fs.writeFileSync(validPath, buildSyntheticTgz([
-      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.2.0', scripts: { test: 'node --test' } }) },
+      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.3.0', scripts: { test: 'node --test' } }) },
       { path: 'package/cordis.patch.yml', data: '- insert:\n    - id: dsh-plugin-pet-cursor\n      name: dsh-plugin-pet-cursor\n' },
     ]))
     const okRes = verifyTarball(validPath)
