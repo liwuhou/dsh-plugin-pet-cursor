@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-pet-cursor",
-  "version": "1.6.0",
-  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 10 pets, per-pet coins, shop, outfits, treats and cross-host Agent sync) for DeepSeek Harness Desktop and Orca.",
+  "version": "1.7.0",
+  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 10 pets, per-pet coins, shop, outfits, snacks, hunger/cleanliness care, vibrant +20% buff, grooming/bath supplies, quick care menu and cross-host Agent sync) for DeepSeek Harness Desktop and Orca.",
   "type": "module",
   "license": "MIT",
   "repository": {

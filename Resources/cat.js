@@ -2208,6 +2208,253 @@ function drawFeed(ctx, s, feed) {
     ctx.restore();
 }
 
+function drawCare(ctx, s, care) {
+    const bath = care.itemId === "bubbleBath";
+    const t = care.progress;
+    const p = CatRig.project(s.head);
+    const earTop = Math.min(CatRig.project(s.earL.tip).y, CatRig.project(s.earR.tip).y, p.y - 24);
+    const fade = Math.min(1, t * 8, (1 - t) * 5);
+    const wave = sin(t * PI);
+    ctx.save();
+    ctx.globalAlpha *= fade;
+    ctx.translate(p.x, p.y);
+    ctx.lineCap = ctx.lineJoin = "round";
+
+    if (bath) {
+        // Crystal-clear iridescent rainbow soap bubbles orbiting perimeter (face stays completely open).
+        const bubbles = [
+            [-36, 6, 6.2, 0.0, "#ff99cc", "#8be9fd"],
+            [38, 4, 7.2, 0.14, "#8be9fd", "#b8ffcb"],
+            [-28, earTop - p.y - 4, 5.4, 0.28, "#c79bff", "#ffdf8c"],
+            [27, earTop - p.y - 6, 6.8, 0.42, "#ffd1dc", "#9bf6ff"],
+            [-43, -12, 4.6, 0.56, "#a0ffe6", "#e0b3ff"],
+            [45, -14, 5.2, 0.70, "#ffebb3", "#9cebff"],
+            [-14, earTop - p.y - 16, 4.8, 0.84, "#ffb3de", "#b3e5ff"],
+            [14, earTop - p.y - 19, 4.2, 0.19, "#b8f2e6", "#ffd6a5"],
+        ];
+        for (let i = 0; i < bubbles.length; i++) {
+            const [bx0, by0, br0, delay, rimA, rimB] = bubbles[i];
+            const cycle = (t * 1.15 + delay) % 1;
+            const bx = bx0 + sin(cycle * TAU + i) * 3.8;
+            const by = by0 - cycle * 18 + cos(cycle * TAU * 0.5 + i) * 2.2;
+            const br = br0 * (0.86 + 0.18 * sin(cycle * PI));
+            const bAlpha = fade * (0.7 + 0.3 * sin(cycle * PI));
+            ctx.save();
+            ctx.globalAlpha = bAlpha;
+            ctx.translate(bx, by);
+            // Soft pearlescent interior gradient
+            const g = ctx.createRadialGradient(-br * 0.3, -br * 0.3, br * 0.1, 0, 0, br);
+            g.addColorStop(0, "rgba(255,255,255,0.52)");
+            g.addColorStop(0.58, "rgba(210,242,255,0.18)");
+            g.addColorStop(0.84, rimA + "48");
+            g.addColorStop(1, rimB + "88");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(0, 0, br, 0, TAU);
+            ctx.fill();
+            // Thin iridescent rainbow rim
+            const rg = ctx.createLinearGradient(-br, -br, br, br);
+            rg.addColorStop(0, rimA + "cc");
+            rg.addColorStop(0.5, "#fff7c2cc");
+            rg.addColorStop(1, rimB + "cc");
+            ctx.strokeStyle = rg;
+            ctx.lineWidth = Math.max(0.75, br * 0.14);
+            ctx.beginPath();
+            ctx.arc(0, 0, br, 0, TAU);
+            ctx.stroke();
+            // White curved specular highlight + bead
+            ctx.strokeStyle = "rgba(255,255,255,0.92)";
+            ctx.lineWidth = Math.max(0.65, br * 0.16);
+            ctx.beginPath();
+            ctx.arc(0, 0, br * 0.66, -PI * 0.85, -PI * 0.48);
+            ctx.stroke();
+            ellipse(ctx, { x: br * 0.34, y: br * 0.36 }, br * 0.12, br * 0.12, "rgba(255,255,255,0.72)");
+            ctx.restore();
+        }
+        // Clean refreshing 4-point star twinkles
+        for (let i = 0; i < 6; i++) {
+            const k = i % 2 ? 1 : -1;
+            const a = TAU * t * 1.1 + i * 1.05;
+            const sx = k * (34 + (i % 3) * 8) + sin(a) * 3;
+            const sy = earTop - p.y - 2 + (i % 3) * 11 - t * 10;
+            const sr = 2.0 + 1.2 * Math.abs(sin(a * 1.3));
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.scale(sr, sr);
+            glow(ctx, { x: 0, y: 0 }, 1.8, 1.8, "#b8f4ff70");
+            shape(ctx, [[0, -1.6], [0.22, -0.22, 1.3, 0], [0.22, 0.22, 0, 1.6], [-0.22, 0.22, -1.3, 0], [-0.22, -0.22, 0, -1.6], []],
+                "#ffffff", "#7ce8ffcc", 0.14);
+            ctx.restore();
+        }
+    } else {
+        // groomBrush: warm champagne-gold light ribbons arching over the crown + gliding soft brush + fine sparkles.
+        const hy = earTop - p.y - 6;
+        const sweep = 0.5 - 0.5 * cos(t * TAU * 1.5);
+        for (let rIdx = 0; rIdx < 3; rIdx++) {
+            const oy = hy - rIdx * 4.2 + 2;
+            const alphaScale = rIdx === 0 ? 0.85 : (rIdx === 1 ? 0.55 : 0.34);
+            ctx.save();
+            ctx.globalAlpha = fade * alphaScale;
+            const rg = ctx.createLinearGradient(-34, oy, 38, oy);
+            rg.addColorStop(0, "rgba(255,226,148,0)");
+            rg.addColorStop(0.28, "rgba(255,214,112,0.85)");
+            rg.addColorStop(0.65, "rgba(255,246,204,0.92)");
+            rg.addColorStop(1, "rgba(255,204,96,0)");
+            ctx.strokeStyle = rg;
+            ctx.lineWidth = rIdx === 0 ? 3.2 : (rIdx === 1 ? 1.8 : 1.1);
+            ctx.beginPath();
+            ctx.moveTo(-30 + sweep * 8, oy + 6);
+            ctx.quadraticCurveTo(2 + sweep * 6, oy - 12 - rIdx * 1.5, 34 + sweep * 4, oy + 5);
+            ctx.stroke();
+            ctx.restore();
+        }
+        // Gliding miniature soft wooden brush along upper-right contour (clear of face/eyes).
+        const bx = 18 + (sweep - 0.5) * 28;
+        const by = hy - 1 + sin(sweep * PI) * -5;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(-0.42 + sweep * 0.62);
+        glow(ctx, { x: 0, y: 0 }, 11, 8, "#ffd97d4d");
+        // Handle
+        shape(ctx, [[3, -1.6], [13.5, -2.1], [14.8, 0, 13.5, 2.1], [3, 1.6], []],
+            gradient(ctx, 3, -2, 15, 2, "#8f5b28", "#d79f62", "#f0c891", "#8d5724"), "#5e3a18", 0.45);
+        // Brush head
+        shape(ctx, [[-8.5, -4], [3.5, -4], [4.5, 0, 3.5, 4], [-8.5, 4], [-9.5, 0, -8.5, -4], []],
+            gradient(ctx, -9, -4, 4, 4, "#a66c34", "#e3af72", "#ffe0b2"), "#633e1a", 0.5);
+        // Soft bristles
+        for (let b = -6.5; b <= 2; b += 2.1) {
+            shape(ctx, [[b, 3.6], [b + 0.5, 7.6]], null, "#fff5dbcc", 0.85);
+        }
+        ctx.restore();
+        // Fine warm-gold & pearl sparkles drifting smoothly upward along the stroke trail
+        for (let i = 0; i < 11; i++) {
+            const k = i % 2 ? 1 : -1;
+            const a = TAU * t * 1.2 + i * 1.7;
+            const sx = k * (20 + (i % 4) * 7) + sin(a) * 4;
+            const sy = hy + 6 - ((i * 3.1 + t * 22) % 24) + wave * -2;
+            const sr = 1.0 + 0.85 * (0.5 + 0.5 * cos(a * 2));
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.scale(sr, sr);
+            if (i % 3 === 0) {
+                glow(ctx, { x: 0, y: 0 }, 2.1, 2.1, "#ffe49480");
+                shape(ctx, [[0, -1.7], [0.22, -0.22, 1.35, 0], [0.22, 0.22, 0, 1.7], [-0.22, 0.22, -1.35, 0], [-0.22, -0.22, 0, -1.7], []],
+                    "#fff9dc", "#f0b429", 0.14);
+            } else {
+                bead(ctx, 0, 0, 0.95, "#fffef0", "#ffd966", "#d99220");
+            }
+            ctx.restore();
+        }
+    }
+    ctx.restore();
+}
+
+function drawCareHint(ctx, s, careHint) {
+    const phase = ((careHint.phase || 0) % 1 + 1) % 1;
+    const p = CatRig.project(s.head);
+    const earTop = Math.min(CatRig.project(s.earL.tip).y, CatRig.project(s.earR.tip).y, p.y - 24);
+    const bob = sin(phase * TAU);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.lineCap = ctx.lineJoin = "round";
+    const baseAlpha = ctx.globalAlpha;
+
+    if (careHint.hungry) {
+        const vis = careHint.weight != null
+            ? CatClips.tools.clamp(careHint.weight)
+            : CatClips.tools.ss(0.05, 0.2, phase) * (1 - CatClips.tools.ss(0.72, 0.92, phase));
+        if (vis > 0.02) {
+            ctx.save();
+            ctx.globalAlpha = baseAlpha * 0.86 * vis;
+            const bx = 37;
+            const by = earTop - p.y - 10 + bob * 1.8;
+            // Trailing soft thought dots
+            ellipse(ctx, { x: bx - 15, y: by + 15 }, 2.1, 1.9, "rgba(255,252,244,0.88)");
+            ctx.strokeStyle = "rgba(182,158,128,0.55)";
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.ellipse(bx - 15, by + 15, 2.1, 1.9, 0, 0, TAU);
+            ctx.stroke();
+            ellipse(ctx, { x: bx - 11, y: by + 10 }, 3.1, 2.7, "rgba(255,252,244,0.9)");
+            ctx.beginPath();
+            ctx.ellipse(bx - 11, by + 10, 3.1, 2.7, 0, 0, TAU);
+            ctx.stroke();
+            // Soft cream cloud bubble
+            glow(ctx, { x: bx, y: by }, 17, 14, "#fff2cc40");
+            ctx.fillStyle = "rgba(255,252,245,0.92)";
+            ctx.strokeStyle = "rgba(176,150,118,0.7)";
+            ctx.lineWidth = 1.05;
+            ctx.beginPath();
+            ctx.ellipse(bx, by, 13.5, 11, 0, 0, TAU);
+            ctx.fill();
+            ctx.stroke();
+            // Tiny empty pet bowl inside
+            shape(ctx, [[bx - 7, by + 0.8], [bx + 7, by + 0.8], [bx + 5.6, by + 5.8], [bx - 5.6, by + 5.8], []],
+                gradient(ctx, bx - 7, by + 1, bx + 7, by + 6, "#f2b8a2", "#e29379", "#c9755d"), "#8e513f", 0.65);
+            ellipse(ctx, { x: bx, y: by + 0.8 }, 7, 2.1, "#f7e7dc");
+            ctx.strokeStyle = "#8e513f";
+            ctx.lineWidth = 0.55;
+            ctx.beginPath();
+            ctx.ellipse(bx, by + 0.8, 6.2, 1.6, 0, 0, TAU);
+            ctx.stroke();
+            // Tiny warm-amber dried fish longing silhouette above the empty bowl
+            ctx.save();
+            ctx.translate(bx, by - 4.2);
+            ctx.rotate(-0.1);
+            shape(ctx, [[-4.8, 0], [-1.5, -3.2, 3.1, -0.8], [5.8, -2.4], [5.0, 0, 5.8, 2.4], [3.1, 0.8], [-1.5, 3.2, -4.8, 0], []],
+                gradient(ctx, 0, -2.5, 0, 2.5, "#e8922d", "#ffd066", "#fff1b8"), "#b86b1a", 0.45);
+            ellipse(ctx, { x: -2.5, y: -0.3 }, 0.48, 0.48, "#6b3e17");
+            ctx.restore();
+            ctx.restore();
+        }
+    }
+
+    if (careHint.dirty) {
+        const puffs = [
+            [-36, 4, 5.4, 0.0],
+            [35, 10, 4.6, 0.35],
+            [-28, earTop - p.y - 3, 4.1, 0.68],
+        ];
+        for (let i = 0; i < puffs.length; i++) {
+            const [dx0, dy0, dr, offset] = puffs[i];
+            const lp = (phase + offset) % 1;
+            const dx = dx0 + sin(lp * TAU + i) * 3.0;
+            const dy = dy0 - 3 * Math.abs(sin(lp * PI)) + cos(lp * TAU) * 1.4;
+            ctx.save();
+            ctx.globalAlpha = baseAlpha * (0.72 + 0.18 * sin(lp * TAU));
+            ctx.translate(dx, dy);
+            glow(ctx, { x: 0, y: 0 }, dr * 1.75, dr * 1.55, "#b7aca04a");
+            // Fluffy soft gray-taupe dust bunny silhouette (closed bezier contour)
+            const r = dr;
+            ctx.fillStyle = gradient(ctx, -r, -r, r, r, "#d1c9bf", "#a79d93", "#887e74");
+            ctx.strokeStyle = "#6e645b6e";
+            ctx.lineWidth = 0.55;
+            ctx.beginPath();
+            ctx.moveTo(-r * 0.78, r * 0.1);
+            ctx.quadraticCurveTo(-r * 0.92, -r * 0.65, -r * 0.15, -r * 0.78);
+            ctx.quadraticCurveTo(r * 0.22, -r * 1.05, r * 0.65, -r * 0.56);
+            ctx.quadraticCurveTo(r * 1.04, -r * 0.16, r * 0.72, r * 0.45);
+            ctx.quadraticCurveTo(r * 0.42, r * 0.96, -r * 0.12, r * 0.76);
+            ctx.quadraticCurveTo(-r * 0.68, r * 0.86, -r * 0.78, r * 0.1);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            // Tiny wispy lint curls
+            ctx.strokeStyle = "rgba(130,120,110,0.46)";
+            ctx.lineWidth = 0.65;
+            ctx.beginPath();
+            ctx.moveTo(-r * 0.8, -r * 0.3);
+            ctx.quadraticCurveTo(-r * 1.25, -r * 0.6, -r * 1.05, -r * 0.95);
+            ctx.moveTo(r * 0.75, -r * 0.1);
+            ctx.quadraticCurveTo(r * 1.18, -r * 0.3, r * 1.08, r * 0.15);
+            ctx.stroke();
+            ellipse(ctx, { x: -r * 0.24, y: -r * 0.22 }, r * 0.18, r * 0.15, "rgba(248,244,238,0.45)");
+            ctx.restore();
+        }
+    }
+    ctx.restore();
+}
+
 const CatAccessories = G.CatAccessories = { resolveSockets, drawStandalone };
 if (typeof window !== "undefined") window.CatAccessories = CatAccessories;
 if (typeof module !== "undefined" && module.exports) module.exports.CatAccessories = CatAccessories;
@@ -2218,13 +2465,43 @@ CatRig.draw = function(ctx, pose, opts) {
     const feed = opts?.feedFx ?? pose.feedFx;
     const feeding = feed && (feed.itemId === "driedFish" || feed.itemId === "freezeDried" || feed.itemId === "cannedFood")
         && feed.progress > 0 && feed.progress < 1 && opts?.fx !== false;
-    if (!feeding && !items?.head && !items?.eyes && !items?.neck) return drawBare(ctx, pose, opts);
+    const care = opts?.careFx ?? pose.careFx;
+    const caring = care && (care.itemId === "groomBrush" || care.itemId === "bubbleBath")
+        && care.progress > 0 && care.progress < 1 && opts?.fx !== false;
+    const careHint = opts?.careHint ?? pose.careHint;
+    const hasCareHint = !feeding && !caring && careHint && (careHint.hungry || careHint.dirty) && opts?.fx !== false;
+    if (!feeding && !caring && !hasCareHint && !items?.head && !items?.eyes && !items?.neck) return drawBare(ctx, pose, opts);
 
     const coat = opts?.coat || CatRig.coat;
     const swing = sin(Number.isFinite(pose.t) ? TAU * pose.t : pose.tail.phase || pose.head.roll * 22);
     if (feeding) {
         pose = applyExpression(pose, "happy", Math.min(1, feed.progress * 9, (1 - feed.progress) * 7));
         pose.fx.hearts = 0;
+    } else if (caring) {
+        const w = Math.min(1, care.progress * 9, (1 - care.progress) * 7);
+        if (care.itemId === "groomBrush") {
+            pose = applyExpression(pose, "happy", w * 0.92);
+            pose.earL.pitch = (pose.earL.pitch || 0) + 0.08 * w;
+            pose.earR.pitch = (pose.earR.pitch || 0) + 0.08 * w;
+            pose.earL.roll = (pose.earL.roll || 0) - 0.14 * w;
+            pose.earR.roll = (pose.earR.roll || 0) + 0.14 * w;
+        } else {
+            pose = applyExpression(pose, "happy", w);
+        }
+        pose.fx.hearts = 0;
+    } else if (hasCareHint) {
+        if (careHint.hungry) {
+            pose = CatClips.tools.clone(pose);
+            pose.earL.roll = (pose.earL.roll || 0) - 0.28;
+            pose.earR.roll = (pose.earR.roll || 0) + 0.28;
+            pose.earL.pitch = (pose.earL.pitch || 0) + 0.14;
+            pose.earR.pitch = (pose.earR.pitch || 0) + 0.14;
+            pose.eyes.open = CatClips.tools.mix(pose.eyes.open ?? 1, 1.12, 0.75);
+            pose.eyes.pupil = CatClips.tools.mix(pose.eyes.pupil ?? 0, 0.26, 0.75);
+            pose.eyes.lookY = CatClips.tools.clamp((pose.eyes.lookY ?? 0) + 0.16, -1, 1);
+        } else if (careHint.dirty) {
+            pose = applyExpression(pose, "grumpy", 0.38);
+        }
     }
     const scarfOn = items?.neck === "scarf";
     const neckOn = scarfOn || items?.neck === "bowtie";
@@ -2274,6 +2551,8 @@ CatRig.draw = function(ctx, pose, opts) {
         ctx.restore();
     }
     if (feeding) drawFeed(ctx, s, feed);
+    else if (caring) drawCare(ctx, s, care);
+    else if (hasCareHint) drawCareHint(ctx, s, careHint);
     ctx.restore();
     return s;
 };

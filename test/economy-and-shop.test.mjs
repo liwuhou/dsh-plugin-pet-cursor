@@ -9,7 +9,7 @@ import path from 'node:path'
 import { COATS, writeJsonAtomic } from '../src/shared/shared-config.mjs'
 import {
   createEconomy, applyEconomyAction, economySnapshot, resolveSharedEconomyPath, resolveDevBackupPath,
-  SHOP_CATALOG, ACCESSORIES, FOOD_ITEMS,
+  computeCareState, computeSuppliesSummary, SHOP_CATALOG, ACCESSORIES, FOOD_ITEMS, CARE_ITEMS, CARE_DEFAULTS,
 } from '../src/shared/economy.mjs'
 import { createCompanionBroker } from '../src/shared/companion-broker.mjs'
 import { createCatCursorHost } from '../src/host/index.mjs'
@@ -33,11 +33,18 @@ function temp(t) {
 }
 
 test('ten independent wallets, prices, inventory, ownership, legacy migration and slot replacement', () => {
-  assert.deepEqual(SHOP_CATALOG.map(i => i.price), [150, 225, 125, 100, 188, 25, 50, 60])
+  assert.deepEqual(SHOP_CATALOG.map(i => i.price), [150, 225, 125, 100, 188, 25, 50, 60, 25, 55])
   assert.equal(ACCESSORIES.reduce((sum, item) => sum + item.price, 0), 788)
-  const legacy = createEconomy({ pets: { wubai: { coins: 44, inventory: { driedFish: 2, freezeDried: 1 }, ownedAccessories: ['bowtie'] } } })
+  assert.deepEqual(FOOD_ITEMS.map(f => f.hungerGain), [30, 65, 95])
+  assert.deepEqual(CARE_ITEMS.map(c => [c.id, c.cleanlinessGain, c.staminaGain]), [
+    ['groomBrush', 40, 0],
+    ['bubbleBath', 95, 15],
+  ])
+  const legacy = createEconomy({ pets: { wubai: { coins: 44, inventory: { driedFish: 2, freezeDried: 1 }, ownedAccessories: ['bowtie'], care: { hunger: 62, cleanliness: 88, updatedAt: 500 } } } })
   assert.equal(legacy.pets.wubai.coins, 44)
-  assert.deepEqual(legacy.pets.wubai.inventory, { driedFish: 2, freezeDried: 1, cannedFood: 0 })
+  assert.equal(legacy.pets.wubai.activityCarry, 0)
+  assert.deepEqual(legacy.pets.wubai.care, { hunger: 62, cleanliness: 88, updatedAt: 500 })
+  assert.deepEqual(legacy.pets.wubai.inventory, { driedFish: 2, freezeDried: 1, cannedFood: 0, groomBrush: 0, bubbleBath: 0 })
   assert.deepEqual(legacy.pets.wubai.ownedAccessories, ['bowtie'])
   const state = createEconomy()
   for (const coat of COATS) {
@@ -45,7 +52,7 @@ test('ten independent wallets, prices, inventory, ownership, legacy migration an
     const buy = { type: 'buy_accessory', itemId: 'crown' }
     assert.equal(applyEconomyAction(state, buy, conf, 1).error, 'insufficient_coins')
     assert.equal(applyEconomyAction(state, { ...buy, type: 'equip_accessory' }, conf, 1).error, 'not_owned')
-    const start = createEconomy({ pets: { [coat]: { coins: 1200 } } })
+    const start = createEconomy({ pets: { [coat]: { coins: 1360 } } })
     let s = start
     for (const { id: itemId } of ACCESSORIES) {
       s = use(s, { type: 'buy_accessory', itemId }, conf)
@@ -55,18 +62,28 @@ test('ten independent wallets, prices, inventory, ownership, legacy migration an
     assert.deepEqual(s.pets[coat].equipped, { head: 'crown', eyes: 'sunglasses', neck: 'scarf' })
     s = use(s, { type: 'unequip_slot', slot: 'eyes' }, conf)
     assert.deepEqual(s.pets[coat].equipped, { head: 'crown', eyes: null, neck: 'scarf' })
-    for (const { id: itemId, staminaGain } of FOOD_ITEMS) {
+    for (const { id: itemId, staminaGain, hungerGain } of FOOD_ITEMS) {
       const feed = { type: 'feed_pet', itemId }
       assert.equal(applyEconomyAction(s, feed, conf, 1).error, 'empty_inventory')
       for (let i = 0; i < 2; i++) s = use(s, { type: 'buy_food', itemId }, conf)
       const r = applyEconomyAction(s, feed, conf, 2)
-      assert.deepEqual(r.petAction, { name: 'feed', coat, itemId, staminaGain })
+      assert.deepEqual(r.petAction, { name: 'feed', coat, itemId, staminaGain, hungerGain })
       s = r.state
       assert.equal(s.pets[coat].inventory[itemId], 1)
     }
-    // 1200 - 788 (5 accessories) - 2*(25 + 50 + 60) = 142
+    for (const { id: itemId, cleanlinessGain, staminaGain } of CARE_ITEMS) {
+      const careAct = { type: 'use_care', itemId }
+      assert.equal(applyEconomyAction(s, careAct, conf, 1).error, 'empty_inventory')
+      for (let i = 0; i < 2; i++) s = use(s, { type: 'buy_care', itemId }, conf)
+      const r = applyEconomyAction(s, careAct, conf, 3)
+      assert.deepEqual(r.petAction, { name: 'care', coat, itemId, cleanlinessGain, staminaGain })
+      s = r.state
+      assert.equal(s.pets[coat].inventory[itemId], 1)
+    }
+    // 1360 - 788 (5 accessories) - 2*(25 + 50 + 60) - 2*(25 + 55) = 142
     assert.equal(s.pets[coat].coins, 142)
     assert.equal(s.pets[coat].stats.totalFed, 3)
+    assert.equal(s.pets[coat].stats.totalCared, 2)
     s = use(s, { type: 'unequip_all' }, conf)
     assert.ok(Object.values(s.pets[coat].equipped).every(x => x === null))
     assert.deepEqual(start.pets[coat].ownedAccessories, [])
@@ -74,8 +91,14 @@ test('ten independent wallets, prices, inventory, ownership, legacy migration an
   }
 })
 
-test('salary is capped at 1 coin per 300s (12/h), work-only and carried per pet, paused blocks shop and usage', () => {
-  let s = use(createEconomy(), work(59.9))
+test('salary is capped at 1 coin per 300s (12/h) at neutral care, work-only and carried per pet, paused blocks shop and usage', () => {
+  const neutral = createEconomy({
+    pets: {
+      black: { care: { hunger: 50, cleanliness: 50, updatedAt: 100000 } },
+      orange: { care: { hunger: 50, cleanliness: 50, updatedAt: 100000 } },
+    },
+  })
+  let s = use(neutral, work(59.9))
   for (let i = 0; i < 4; i++) s = use(s, work(60))
   assert.equal(s.pets.black.coins, 0)
   assert.equal(s.pets.black.workCarrySec, 299.9)
@@ -100,9 +123,11 @@ test('salary is capped at 1 coin per 300s (12/h), work-only and carried per pet,
   assert.equal(use(s, poll(session(380000))).pets.black.coins, 1)
 })
 
-test('DSH actual event and stream fallback, capped dedup (1/10k, max 5/step) and bounded HTTP shop', async t => {
+test('DSH actual event and stream fallback, capped dedup (1/10k, max 5/step) at neutral care and bounded HTTP shop', async t => {
   const routes = {}, handlers = {}, home = temp(t)
-  writeJsonAtomic(path.join(home, 'economy.json'), createEconomy({ pets: { black: { coins: 100 } } }))
+  writeJsonAtomic(path.join(home, 'economy.json'), createEconomy({
+    pets: { black: { coins: 100, care: { hunger: 50, cleanliness: 50, updatedAt: Date.now() } } },
+  }))
   const host = createCatCursorHost({
     connection: { fetch: { register(route) { routes[route.path] = route.fetch } } },
     on(event, cb) { handlers[event] = cb },
@@ -127,15 +152,15 @@ test('DSH actual event and stream fallback, capped dedup (1/10k, max 5/step) and
   assert.equal((await post(JSON.stringify({ type: 'buy_food', itemId: 'cannedFood', coat: 'black' }))).status, 200)
   const saved = JSON.parse(fs.readFileSync(path.join(home, 'economy.json')))
   assert.equal(saved.pets.black.coins, 21)
-  assert.deepEqual(saved.pets.black.inventory, { driedFish: 1, freezeDried: 0, cannedFood: 1 })
+  assert.deepEqual(saved.pets.black.inventory, { driedFish: 1, freezeDried: 0, cannedFood: 1, groomBrush: 0, bubbleBath: 0 })
   assert.deepEqual(saved.recentEventKeys, ['dsh:test:3:1', 'dsh:test:3:2', 'dsh:test:3:3'])
   host.updateConfig({ coat: 'wubai' })
   assert.equal((await post(purchase)).status, 409)
   assert.equal(host.getSnapshot().economy.current.coins, 0)
 })
 
-test('Orca first sight, high-water deltas (1/100k, max 8/poll), restart, workspace exclusion and 60s cooldown', () => {
-  let s = use(createEconomy(), poll(session(500000)))
+test('Orca first sight, high-water deltas (1/100k, max 8/poll) at neutral care, restart, workspace exclusion and 60s cooldown', () => {
+  let s = use(createEconomy({ pets: { black: { care: { hunger: 50, cleanliness: 50, updatedAt: 100000 } } } }), poll(session(500000)))
   s = use(s, poll(session(599999)))
   assert.equal(s.pets.black.coins, 0)
   s = createEconomy(JSON.parse(JSON.stringify(s)))
@@ -158,7 +183,7 @@ test('Orca first sight, high-water deltas (1/100k, max 8/poll), restart, workspa
 })
 
 test('bounded persistent dedup metadata never enters the wire snapshot', () => {
-  let s = createEconomy()
+  let s = createEconomy({ pets: { black: { care: { hunger: 50, cleanliness: 50, updatedAt: 100000 } } } })
   for (let i = 0; i < 520; i++) {
     s = use(s, { type: 'earn_dsh_usage', key: 'dsh:s:4:' + i, usage: { inputTokens: 1 } })
     s = use(s, poll(session(5000, 'session-' + i)), cfg, 1000 + i)
@@ -197,7 +222,7 @@ test('Orca poll requests metadata, drops titles, tolerates denied history and ke
 
 test('Orca working -> done/idle emits activity fallback without double counting real tokens', async () => {
   let clock = 100000
-  let s = createEconomy()
+  let s = createEconomy({ pets: { black: { care: { hunger: 50, cleanliness: 50, updatedAt: clock } } } })
   let tokens = 0
   const events = []
   const tracker = createOrcaAgentTracker({ host: { async call() {
@@ -249,7 +274,7 @@ test('real two-process broker serializes competing purchases and sends a single 
   const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\pc-wallet-' + process.pid : path.join(dir, 'a.sock')
   const options = { economyPath, socketPath, persistConfig: false, nativeSupported: false }
   assert.equal(resolveSharedEconomyPath({ env: { PET_CURSOR_ECONOMY_PATH: economyPath } }), economyPath)
-  writeJsonAtomic(economyPath, createEconomy({ pets: { black: { coins: 125 } } }))
+  writeJsonAtomic(economyPath, createEconomy({ pets: { black: { coins: 125, care: { hunger: 50, cleanliness: 50, updatedAt: Date.now() } } } }))
   const feeds = []
   const leader = createCompanionBroker({ ...options, companion: { sendAction: a => feeds.push(a) } })
   t.after(() => leader.dispose())
@@ -355,7 +380,12 @@ test('leader settles elapsed time at pet/mode boundaries, never pays suspended t
   const dir = temp(t)
   let clock = 10000, fail = false
   const economyPath = path.join(dir, 'economy.json')
-  writeJsonAtomic(economyPath, createEconomy({ pets: { black: { coins: 25, workCarrySec: 255 } } }))
+  writeJsonAtomic(economyPath, createEconomy({
+    pets: {
+      black: { coins: 25, workCarrySec: 255, care: { hunger: 50, cleanliness: 50, updatedAt: clock } },
+      dog: { care: { hunger: 50, cleanliness: 50, updatedAt: clock } },
+    },
+  }))
   const broker = createCompanionBroker({
     economyPath, transport: 'memory', persistConfig: false, nativeSupported: false, now: () => clock,
     fsImpl: { ...fs, renameSync(...args) { if (fail) throw Error('read only'); fs.renameSync(...args) } },
@@ -437,7 +467,7 @@ test('devMode guards all dev_* actions and only mutates active pet when enabled'
     orcaTokenWatermarks: { s1: { totalTokens: 1234, updatedAt: 100 } },
   })
   const devOff = { coat: 'wubai', mode: 'work', devMode: false }
-  for (const type of ['dev_add_coins', 'dev_unlock_all', 'dev_add_food', 'dev_reset_pet']) {
+  for (const type of ['dev_add_coins', 'dev_unlock_all', 'dev_add_food', 'dev_add_supplies', 'dev_simulate_low_care', 'dev_refill_care', 'dev_reset_pet']) {
     assert.equal(applyEconomyAction(base, { type, amount: 500 }, devOff, 1000).error, 'dev_mode_disabled')
   }
   const devOn = { coat: 'wubai', mode: 'work', devMode: true }
@@ -446,15 +476,159 @@ test('devMode guards all dev_* actions and only mutates active pet when enabled'
   s = use(s, { type: 'dev_unlock_all' }, devOn, 1000)
   assert.equal(s.pets.wubai.ownedAccessories.length, 5)
   s = use(s, { type: 'dev_add_food' }, devOn, 1000)
-  assert.deepEqual(s.pets.wubai.inventory, { driedFish: 4, freezeDried: 3, cannedFood: 3 })
+  assert.deepEqual(s.pets.wubai.inventory, { driedFish: 4, freezeDried: 3, cannedFood: 3, groomBrush: 3, bubbleBath: 3 })
+  s = use(s, { type: 'dev_simulate_low_care' }, devOn, 1000)
+  assert.deepEqual(computeCareState(s.pets.wubai.care), { hunger: 20, cleanliness: 20, vibrant: false, hungry: true, dirty: true })
+  s = use(s, { type: 'dev_refill_care' }, devOn, 1000)
+  assert.deepEqual(computeCareState(s.pets.wubai.care), { hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false })
   assert.equal(s.pets.black.coins, 10)
   assert.deepEqual(s.pets.black.ownedAccessories, [])
   s = use(s, { type: 'dev_reset_pet' }, devOn, 1000)
   assert.equal(s.pets.wubai.coins, 0)
   assert.deepEqual(s.pets.wubai.ownedAccessories, [])
-  assert.deepEqual(s.pets.wubai.inventory, { driedFish: 0, freezeDried: 0, cannedFood: 0 })
+  assert.deepEqual(s.pets.wubai.inventory, { driedFish: 0, freezeDried: 0, cannedFood: 0, groomBrush: 0, bubbleBath: 0 })
   assert.equal(s.pets.black.coins, 10)
   assert.equal(s.orcaTokenWatermarks.s1.totalTokens, 1234)
+})
+
+test('care decay freezes resting pets, applies 1/4 offline/paused rate with hard floor 20, and vibrant +20% buff is lossless across all 4 channels', async t => {
+  // 1. Online active decay: hunger -4.5/h, cleanliness -3.0/h; inactive 9 pets untouched.
+  let s = createEconomy({ pets: { wubai: { care: { hunger: 100, cleanliness: 100, updatedAt: 1000 } } } }, 1000)
+  s = use(s, { type: 'care_tick', dt: 60 }, { coat: 'wubai', mode: 'work' }, 61000)
+  assert.ok(Math.abs(s.pets.wubai.care.hunger - (100 - 4.5 / 60)) < 1e-4)
+  assert.ok(Math.abs(s.pets.wubai.care.cleanliness - (100 - 3.0 / 60)) < 1e-4)
+  assert.equal(s.pets.black.care.hunger, 100)
+  assert.equal(s.pets.orange.care.cleanliness, 100)
+
+  // 2. Offline jump (dt > 120s) and paused mode decay at 1/4 rate and never drop below 20.
+  let off = createEconomy({ pets: { wubai: { care: { hunger: 50, cleanliness: 50, updatedAt: 0 } } } }, 0)
+  off = use(off, { type: 'care_tick', dt: 3600 }, { coat: 'wubai', mode: 'work' }, 3600000)
+  assert.ok(Math.abs(off.pets.wubai.care.hunger - (50 - 4.5 * 0.25)) < 1e-4)
+  assert.ok(Math.abs(off.pets.wubai.care.cleanliness - (50 - 3.0 * 0.25)) < 1e-4)
+  off = use(off, { type: 'care_tick', dt: 3600000 }, { coat: 'wubai', mode: 'paused' }, 7200000)
+  assert.equal(off.pets.wubai.care.hunger, CARE_DEFAULTS.offlineFloor)
+  assert.equal(off.pets.wubai.care.cleanliness, CARE_DEFAULTS.offlineFloor)
+
+  // Values already below 20 are never bumped up by offline/paused decay.
+  let below = createEconomy({ pets: { wubai: { care: { hunger: 12, cleanliness: 15, updatedAt: 0 } } } }, 0)
+  below = use(below, { type: 'care_tick', dt: 7200 }, { coat: 'wubai', mode: 'paused' }, 7200000)
+  assert.equal(below.pets.wubai.care.hunger, 12)
+  assert.equal(below.pets.wubai.care.cleanliness, 15)
+
+  // 3. Vibrant boundary (70 vs 69) and lossless +20% across all 4 earning channels; low care (<30) keeps 1.0x.
+  const b69 = createEconomy({ pets: { black: { care: { hunger: 69, cleanliness: 100, updatedAt: 0 } } } })
+  assert.equal(computeCareState(b69.pets.black.care).vibrant, false)
+  const b70 = createEconomy({ pets: { black: { care: { hunger: 70, cleanliness: 70, updatedAt: 0 } } } })
+  assert.equal(computeCareState(b70.pets.black.care).vibrant, true)
+  const lowCare = createEconomy({ pets: { black: { care: { hunger: 20, cleanliness: 20, updatedAt: 0 } } } })
+  assert.deepEqual(computeCareState(lowCare.pets.black.care), { hunger: 20, cleanliness: 20, vibrant: false, hungry: true, dirty: true })
+
+  // Channel A: work_tick => 5 * 50s * 1.2 = 300s => 1 coin exact
+  let v = createEconomy({ pets: { black: { care: { hunger: 100, cleanliness: 100, updatedAt: 0 } } } })
+  for (let i = 0; i < 5; i++) v = use(v, work(50), cfg, 1000 + i * 1000)
+  assert.equal(v.pets.black.coins, 1)
+  assert.equal(v.pets.black.workCarrySec, 0)
+  // Low care keeps 1.0x (not penalized)
+  let lc = use(lowCare, work(60), cfg, 1000)
+  assert.equal(lc.pets.black.workCarrySec, 60)
+
+  // Channel B: earn_dsh_usage => 10k * 1.2 = 12k => 1 coin + 2000 carry
+  v = use(v, { type: 'earn_dsh_usage', key: 'dsh:vib:1', usage: { inputTokens: 10000 } }, cfg, 10000)
+  assert.equal(v.pets.black.coins, 2)
+  assert.equal(v.pets.black.tokenCarry, 2000)
+
+  // Channel C: earn_orca_tokens => +100k * 1.2 = 120k => 1 coin + 20k carry
+  v = use(v, poll(session(100000)), cfg, 20000)
+  v = use(v, poll(session(200000)), cfg, 30000)
+  assert.equal(v.pets.black.coins, 3)
+  assert.equal(v.pets.black.orcaCarry, 20000)
+
+  // Channel D: earn_orca_activity => 5 vibrant triggers => 6 coins exact (no floor loss)
+  let a = createEconomy({ pets: { black: { care: { hunger: 90, cleanliness: 90, updatedAt: 0 } } } })
+  for (let i = 0; i < 5; i++) {
+    a = use(a, activity, cfg, 100000 + i * 61000)
+  }
+  assert.equal(a.pets.black.coins, 6)
+  assert.equal(a.pets.black.activityCarry, 0)
+
+  // 4. quick_feed / quick_care smart deficit selection + broker onQuickAction end-to-end
+  let q = createEconomy({
+    pets: {
+      wubai: {
+        coins: 200,
+        care: { hunger: 75, cleanliness: 65, updatedAt: 0 },
+        inventory: { driedFish: 1, freezeDried: 1, cannedFood: 1, groomBrush: 1, bubbleBath: 1 },
+      },
+    },
+  })
+  // deficit hunger = 25 -> picks driedFish (30 >= 25)
+  const qf = applyEconomyAction(q, { type: 'quick_feed' }, { coat: 'wubai', mode: 'work' }, 1000)
+  assert.equal(qf.ok, true)
+  assert.equal(qf.petAction.itemId, 'driedFish')
+  assert.equal(qf.state.pets.wubai.care.hunger, 100)
+  // deficit cleanliness = 35 -> picks groomBrush (40 >= 35)
+  const qc = applyEconomyAction(qf.state, { type: 'quick_care' }, { coat: 'wubai', mode: 'work' }, 1000)
+  assert.equal(qc.ok, true)
+  assert.equal(qc.petAction.itemId, 'groomBrush')
+  assert.equal(qc.state.pets.wubai.care.cleanliness, 100)
+  // empty inventory errors
+  const empty = createEconomy()
+  assert.equal(applyEconomyAction(empty, { type: 'quick_feed' }, cfg, 1000).error, 'empty_inventory')
+  assert.equal(applyEconomyAction(empty, { type: 'quick_care' }, cfg, 1000).error, 'empty_inventory')
+
+  // Broker switch stamps newly activated pet updatedAt without decaying resting pet & handles onQuickAction
+  const dir = temp(t)
+  const economyPath = path.join(dir, 'economy.json')
+  let clock = 1000000
+  const sentActions = []
+  const sentConfigs = []
+  let quickCb = null
+  writeJsonAtomic(economyPath, createEconomy({
+    pets: {
+      black: { coins: 200, care: { hunger: 90, cleanliness: 90, updatedAt: clock }, inventory: { driedFish: 1, groomBrush: 1 } },
+      wubai: { care: { hunger: 55, cleanliness: 40, updatedAt: clock - 86400000 } },
+    },
+  }, clock))
+  const broker = createCompanionBroker({
+    economyPath, transport: 'memory', persistConfig: false, nativeSupported: true, now: () => clock,
+    companionFactory: (cbs) => {
+      quickCb = cbs.onQuickAction
+      return { nativeSupported: true, alive: true, start() { return true }, stop: async () => {}, sendConfig(cfg) { sentConfigs.push(cfg) }, sendAgent() {}, sendAction(a) { sentActions.push(a) } }
+    },
+  })
+  await broker.start()
+  t.after(() => broker.dispose())
+  // Initial config push includes supplies: { foodCount: 1, careCount: 1 }
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 1, careCount: 1 })
+  quickCb('quick_feed')
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 1 })
+  quickCb('quick_care')
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 0 })
+  assert.deepEqual(sentActions.map(a => a.name), ['feed', 'care'])
+  assert.equal(broker.getSnapshot().economy.current.care.hunger, 100)
+  assert.equal(broker.getSnapshot().economy.current.care.cleanliness, 100)
+  // Buying & consuming push live supplies counts to native companion
+  assert.equal((await broker.economyAction({ type: 'buy_food', itemId: 'driedFish' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 1, careCount: 0 })
+  assert.equal((await broker.economyAction({ type: 'buy_care', itemId: 'bubbleBath' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 1, careCount: 1 })
+  assert.equal((await broker.economyAction({ type: 'feed_pet', itemId: 'driedFish' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 1 })
+  assert.equal((await broker.economyAction({ type: 'use_care', itemId: 'bubbleBath' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 0 })
+  // Dev sandbox add supplies & exit restore sync native supplies counts (backup taken at devMode entry: 0 / 0)
+  broker.updateConfig({ devMode: true })
+  assert.equal((await broker.economyAction({ type: 'dev_add_food' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 9, careCount: 6 })
+  assert.equal((await broker.economyAction({ type: 'dev_exit_restore' })).ok, true)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 0 })
+  assert.deepEqual(computeSuppliesSummary({ driedFish: 2, freezeDried: 1, cannedFood: 3, groomBrush: 4, bubbleBath: 1 }), { foodCount: 6, careCount: 5 })
+  // Switch to wubai after 1 day away -> wubai remains frozen at 55 / 40 and supplies reset to 0 / 0
+  clock += 3600000
+  broker.updateConfig({ coat: 'wubai' })
+  assert.equal(broker.getSnapshot().economy.current.care.hunger, 55)
+  assert.equal(broker.getSnapshot().economy.current.care.cleanliness, 40)
+  assert.deepEqual(sentConfigs.at(-1).supplies, { foodCount: 0, careCount: 0 })
 })
 
 test('devMode auto-backs up real economy.json and supports lossless restore and keep exit', async t => {

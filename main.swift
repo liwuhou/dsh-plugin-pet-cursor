@@ -223,7 +223,7 @@ final class CatInteractionView: NSView {
   override func mouseDown(with event: NSEvent) {
     guard let owner, owner.mode == .work else { return }
     if event.modifierFlags.contains(.control) {
-      NSMenu.popUpContextMenu(owner.buildMenu(), with: event, for: self)
+      NSMenu.popUpContextMenu(owner.buildPetContextMenu(), with: event, for: self)
       return
     }
     downScreenPoint = screenPoint(for: event)
@@ -272,7 +272,7 @@ final class CatInteractionView: NSView {
 
   override func rightMouseDown(with event: NSEvent) {
     guard let owner, owner.mode == .work else { return }
-    NSMenu.popUpContextMenu(owner.buildMenu(), with: event, for: self)
+    NSMenu.popUpContextMenu(owner.buildPetContextMenu(), with: event, for: self)
   }
 }
 
@@ -331,7 +331,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var mode: CompanionMode = .work
   var coat = "black"
   var equipped: [String: Any] = [:]
-  var pendingFeeds: [[String: Any]] = []
+  var care: [String: Any] = [:]
+  var foodCount = 0
+  var careCount = 0
+  var pendingActions: [[String: Any]] = []
   var scale = 0.78
   var lowPower = false
   var alwaysKeep = false
@@ -454,16 +457,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
   func syncConfigToJS() {
     guard ready else { return }
-    callJS(
-      "setConfig",
-      [
-        "equipped": equipped,
-        "mode": mode.rawValue,
-        "coat": coat,
-        "scale": scale,
-        "lowPower": lowPower,
-        "soundBubble": soundBubble,
-      ])
+    var payload: [String: Any] = [
+      "equipped": equipped,
+      "mode": mode.rawValue,
+      "coat": coat,
+      "scale": scale,
+      "lowPower": lowPower,
+      "soundBubble": soundBubble,
+    ]
+    if !care.isEmpty {
+      payload["care"] = care
+    }
+    callJS("setConfig", payload)
   }
 
   func syncViewportToJS(_ rect: NSRect) {
@@ -632,12 +637,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     case "config":
       applyConfigDict(obj, fromUser: false)
     case "action":
-      guard obj["name"] as? String == "feed", mode != .paused,
-        let item = obj["itemId"] as? String,
-        item == "driedFish" || item == "freezeDried" || item == "cannedFood"
+      guard mode != .paused, let actionName = obj["name"] as? String,
+        let item = obj["itemId"] as? String
       else { return }
-      if ready { callJS("feedPet", obj) }
-      else if pendingFeeds.count < 32 { pendingFeeds.append(obj) }
+      if actionName == "feed" {
+        guard item == "driedFish" || item == "freezeDried" || item == "cannedFood" else { return }
+        if ready { callJS("feedPet", obj) }
+        else if pendingActions.count < 32 { pendingActions.append(obj) }
+      } else if actionName == "care" {
+        guard item == "groomBrush" || item == "bubbleBath" else { return }
+        if ready { callJS("carePet", obj) }
+        else if pendingActions.count < 32 { pendingActions.append(obj) }
+      }
     case "agent":
       var payload: [String: Any] = [
         "state": obj["state"] as? String ?? "idle"
@@ -655,6 +666,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     case "_test_pet":
       guard headlessMode else { return }
       triggerPetCat()
+    case "_test_quick_action":
+      guard headlessMode, let act = obj["action"] as? String,
+        act == "quick_feed" || act == "quick_care"
+      else { return }
+      emitJSON(["type": "quick_action", "action": act])
     case "_test_stats":
       guard headlessMode else { return }
       emitJSON([
@@ -672,10 +688,24 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       mode = nextMode
     }
     if let nextCoat = obj["coat"] as? String, validCoats.contains(nextCoat) {
-      if nextCoat != coat { equipped = [:] }
+      if nextCoat != coat {
+        equipped = [:]
+        care = [:]
+        foodCount = 0
+        careCount = 0
+      }
       coat = nextCoat
     }
     if let slots = obj["equipped"] as? [String: Any] { equipped = slots }
+    if let nextCare = obj["care"] as? [String: Any] { care = nextCare }
+    if let supplies = obj["supplies"] as? [String: Any] {
+      if let n = supplies["foodCount"] as? NSNumber {
+        foodCount = max(0, n.intValue)
+      }
+      if let n = supplies["careCount"] as? NSNumber {
+        careCount = max(0, n.intValue)
+      }
+    }
     if let nextScale = obj["scale"] as? Double, nextScale > 0 {
       scale = nextScale
     }
@@ -865,8 +895,52 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     web.evaluateJavaScript("petCat()")
   }
 
+  func quickFeedMenuSpec() -> (title: String, enabled: Bool) {
+    if mode == .paused { return ("快捷喂食（已暂停）", false) }
+    if foodCount > 0 { return ("快捷喂食 (\(foodCount))", true) }
+    return ("快捷喂食（无口粮）", false)
+  }
+
+  func quickCareMenuSpec() -> (title: String, enabled: Bool) {
+    if mode == .paused { return ("快捷护理（已暂停）", false) }
+    if careCount > 0 { return ("快捷护理 (\(careCount))", true) }
+    return ("快捷护理（无日用品）", false)
+  }
+
+  func addQuickActionItems(to m: NSMenu) {
+    let feed = quickFeedMenuSpec()
+    let feedItem = m.addItem(withTitle: feed.title, action: #selector(triggerQuickFeed), keyEquivalent: "")
+    feedItem.target = self
+    feedItem.isEnabled = feed.enabled
+
+    let careSpec = quickCareMenuSpec()
+    let careItem = m.addItem(withTitle: careSpec.title, action: #selector(triggerQuickCare), keyEquivalent: "")
+    careItem.target = self
+    careItem.isEnabled = careSpec.enabled
+  }
+
+  func buildPetContextMenu() -> NSMenu {
+    let m = NSMenu()
+    m.autoenablesItems = false
+    func addItem(_ title: String, _ action: Selector, _ tag: Int = 0, _ checked: Bool = false) {
+      let i = m.addItem(withTitle: title, action: action, keyEquivalent: "")
+      i.target = self
+      i.tag = tag
+      i.state = checked ? .on : .off
+    }
+    addQuickActionItems(to: m)
+    m.addItem(.separator())
+    addItem("营业模式（联动 Agent）", #selector(selectMode(_:)), 0, mode == .work)
+    addItem("玩耍模式（激光逗猫）", #selector(selectMode(_:)), 1, mode == .play)
+    addItem("暂停", #selector(selectMode(_:)), 2, mode == .paused)
+    m.addItem(.separator())
+    addItem("退出猫猫光标", #selector(quit))
+    return m
+  }
+
   func buildMenu() -> NSMenu {
     let m = NSMenu()
+    m.autoenablesItems = false
     func addItem(_ title: String, _ action: Selector, _ tag: Int = 0, _ checked: Bool = false) {
       let i = m.addItem(withTitle: title, action: action, keyEquivalent: "")
       i.target = self
@@ -878,13 +952,17 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     addItem("玩耍模式（激光逗猫）", #selector(selectMode(_:)), 1, mode == .play)
     addItem("暂停", #selector(selectMode(_:)), 2, mode == .paused)
     m.addItem(.separator())
+    addQuickActionItems(to: m)
+    m.addItem(.separator())
     addItem("低占用模式（60 帧）", #selector(toggleRate), 0, lowPower)
     addItem("始终保留系统指针", #selector(togglePointer), 0, alwaysKeep)
     if remote.active && mode == .play {
-      m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
+      let infoItem = m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
+      infoItem.isEnabled = false
     }
     if mode == .play && !keepPointer && !supported {
-      m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
+      let infoItem = m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
+      infoItem.isEnabled = false
     }
     m.addItem(.separator())
     for (idx, pet) in petCatalog.enumerated() {
@@ -923,6 +1001,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
   @objc func togglePointer() {
     applyConfigDict(["keepPointer": !alwaysKeep], fromUser: true)
+  }
+
+  @objc func triggerQuickFeed() {
+    guard mode != .paused && foodCount > 0 else { return }
+    emitJSON(["type": "quick_action", "action": "quick_feed"])
+  }
+
+  @objc func triggerQuickCare() {
+    guard mode != .paused && careCount > 0 else { return }
+    emitJSON(["type": "quick_action", "action": "quick_care"])
   }
 
   @objc func quit() { NSApp.terminate(nil) }
@@ -1103,8 +1191,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       configureRate()
       if let frame = screen { syncViewportToJS(frame) }
       syncConfigToJS()
-      for action in pendingFeeds { callJS("feedPet", action) }
-      pendingFeeds.removeAll()
+      for action in pendingActions {
+        if action["name"] as? String == "care" {
+          callJS("carePet", action)
+        } else {
+          callJS("feedPet", action)
+        }
+      }
+      pendingActions.removeAll()
       if mode == .work {
         callJS("setAgentState", latestAgentPayload)
       }
@@ -1269,13 +1363,63 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     applyConfigDict(
       ["mode": "work", "coat": "rabbit", "scale": 0.78, "soundBubble": false,
-       "equipped": ["head": "crown", "eyes": "sunglasses", "neck": "scarf"]], fromUser: false)
+       "equipped": ["head": "crown", "eyes": "sunglasses", "neck": "scarf"],
+       "care": ["hunger": 20.0, "cleanliness": 20.0, "vibrant": false, "hungry": true, "dirty": true]], fromUser: false)
+    let emptyCompactMenu = buildPetContextMenu()
+    let emptyTrayMenu = buildMenu()
+    let emptyCompactTitles = emptyCompactMenu.items.filter { !$0.isSeparatorItem }.map { $0.title }
+    let expectedEmptyCompact = ["快捷喂食（无口粮）", "快捷护理（无日用品）", "营业模式（联动 Agent）", "玩耍模式（激光逗猫）", "暂停", "退出猫猫光标"]
+    let compactExcludes = !emptyCompactTitles.contains("低占用模式（60 帧）")
+      && !emptyCompactTitles.contains("始终保留系统指针")
+      && !emptyCompactTitles.contains("小")
+      && !emptyCompactTitles.contains("中")
+      && !emptyCompactTitles.contains("大")
+      && petCatalog.allSatisfy { !emptyCompactTitles.contains($0.label) }
+    let compactMenuOk = emptyCompactTitles == expectedEmptyCompact && compactExcludes
+    check("workMenu.compactContext", compactMenuOk, "titles=\(emptyCompactTitles)")
+    if !compactMenuOk { failures.append("workMenu.compactContext") }
+
+    let trayTitles = emptyTrayMenu.items.map { $0.title }
+    let trayRequired = ["快捷喂食（无口粮）", "快捷护理（无日用品）", "营业模式（联动 Agent）", "玩耍模式（激光逗猫）", "暂停", "低占用模式（60 帧）", "始终保留系统指针", "小", "中", "大", "退出猫猫光标"]
+    let trayMenuOk = trayRequired.allSatisfy { trayTitles.contains($0) }
+      && petCatalog.allSatisfy { trayTitles.contains($0.label) }
+    check("trayMenu.full", trayMenuOk, "count=\(trayTitles.count)")
+    if !trayMenuOk { failures.append("trayMenu.full") }
+
+    let autoDisabledOk = !emptyCompactMenu.autoenablesItems && !emptyTrayMenu.autoenablesItems
+    let emptyDisabledOk =
+      emptyCompactMenu.items.first(where: { $0.title == "快捷喂食（无口粮）" })?.isEnabled == false
+      && emptyCompactMenu.items.first(where: { $0.title == "快捷护理（无日用品）" })?.isEnabled == false
+      && emptyTrayMenu.items.first(where: { $0.title == "快捷喂食（无口粮）" })?.isEnabled == false
+      && emptyTrayMenu.items.first(where: { $0.title == "快捷护理（无日用品）" })?.isEnabled == false
+    applyConfigDict(["supplies": ["foodCount": 3, "careCount": 2]], fromUser: false)
+    let stockedCompact = buildPetContextMenu()
+    let stockedTray = buildMenu()
+    let stockedEnabledOk =
+      stockedCompact.items.first(where: { $0.title == "快捷喂食 (3)" })?.isEnabled == true
+      && stockedCompact.items.first(where: { $0.title == "快捷护理 (2)" })?.isEnabled == true
+      && stockedTray.items.first(where: { $0.title == "快捷喂食 (3)" })?.isEnabled == true
+      && stockedTray.items.first(where: { $0.title == "快捷护理 (2)" })?.isEnabled == true
+    applyConfigDict(["mode": "paused"], fromUser: false)
+    let pausedCompact = buildPetContextMenu()
+    let pausedTray = buildMenu()
+    let pausedDisabledOk =
+      pausedCompact.items.first(where: { $0.title == "快捷喂食（已暂停）" })?.isEnabled == false
+      && pausedCompact.items.first(where: { $0.title == "快捷护理（已暂停）" })?.isEnabled == false
+      && pausedTray.items.first(where: { $0.title == "快捷喂食（已暂停）" })?.isEnabled == false
+      && pausedTray.items.first(where: { $0.title == "快捷护理（已暂停）" })?.isEnabled == false
+    applyConfigDict(["mode": "work"], fromUser: false)
+    let suppliesStateOk = autoDisabledOk && emptyDisabledOk && stockedEnabledOk && pausedDisabledOk
+    check("workMenu.suppliesState", suppliesStateOk, "autoOff=\(autoDisabledOk) emptyOff=\(emptyDisabledOk) stockedOn=\(stockedEnabledOk) pausedOff=\(pausedDisabledOk)")
+    if !suppliesStateOk { failures.append("workMenu.suppliesState") }
     handleCommand(type: "action", obj: ["name": "feed", "itemId": "cannedFood", "staminaGain": 90])
+    handleCommand(type: "action", obj: ["name": "care", "itemId": "bubbleBath", "cleanlinessGain": 95, "staminaGain": 15])
     let script = """
       (() => {
         const mutedInit = __getTestState();
         const equippedOk = mutedInit.equipped.head === 'crown' && mutedInit.equipped.eyes === 'sunglasses' && mutedInit.equipped.neck === 'scarf';
         const feedOk = mutedInit.feedFx?.itemId === 'cannedFood' && mutedInit.stamina <= 100;
+        const careOk = mutedInit.careState?.hungry === true && mutedInit.careState?.dirty === true && mutedInit.careFx?.itemId === 'bubbleBath';
         const beforeMeow = mutedInit.meowCount;
         setAgentState({state:'waiting_approval', seq: 91});
         let sawMeow = false;
@@ -1375,12 +1519,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         const afterResizeCat = __stepTestFrame(16.67);
         const resizeClampOk = beforeResizeCat.catX > 1880 && afterResizeCat.catX >= 39.999 && afterResizeCat.catX <= 1880.001 && afterResizeCat.catY >= 59.999 && afterResizeCat.catY <= 1060.001 && afterResizeCat.effectiveState === 'thinking';
         setConfig({mode:'paused'});
-        return {equippedOk, feedOk: feedOk && !afterMute.feedFx, soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, resizeClampOk, resizeDetail: {beforeX: Math.round(beforeResizeCat.catX), afterX: Math.round(afterResizeCat.catX), afterY: Math.round(afterResizeCat.catY), rawX: String(afterResizeCat.catX), rawY: String(afterResizeCat.catY), eff: afterResizeCat.effectiveState}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
+        return {equippedOk, feedOk: feedOk && !afterMute.feedFx, careOk: careOk && !afterMute.careFx, soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, resizeClampOk, resizeDetail: {beforeX: Math.round(beforeResizeCat.catX), afterX: Math.round(afterResizeCat.catX), afterY: Math.round(afterResizeCat.catY), rawX: String(afterResizeCat.catX), rawY: String(afterResizeCat.catY), eff: afterResizeCat.effectiveState}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
       })()
       """
     evalJSON(script) { out in
       rec("equipped", out["equippedOk"] as? Bool == true)
       rec("feed", out["feedOk"] as? Bool == true)
+      rec("care", out["careOk"] as? Bool == true)
       rec(
         "soundBubble.muted",
         out["soundBubbleMutedOk"] as? Bool == true,

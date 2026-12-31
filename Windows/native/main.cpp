@@ -187,6 +187,16 @@ struct JsonMsg {
     unsigned accMask=0;
     bool hasEquipment=false;
     double staminaGain=0;
+    double cleanlinessGain=0;
+    bool hasCare=false;
+    double careHunger=100;
+    double careCleanliness=100;
+    bool careVibrant=true;
+    bool careHungry=false;
+    bool careDirty=false;
+    bool hasSupplies=false;
+    int foodCount=0;
+    int careCount=0;
     std::string type;
     bool hasMode = false;
     std::string mode;
@@ -344,7 +354,7 @@ class JsonParser {
 public:
     explicit JsonParser(const std::string& s) : src(s) {}
 
-    bool parse(JsonMsg& msg, bool slots=false) {
+    bool parse(JsonMsg& msg, int nested=0) {
         skipWs();
         if (pos >= src.size() || src[pos] != '{') return false;
         ++pos;
@@ -359,7 +369,7 @@ public:
             size_t vs = 0, ve = 0;
             if (!skipValue(vs, ve)) return false;
             std::string raw = src.substr(vs, ve - vs);
-            if (slots) {
+            if (nested == 1) {
                 // Last key wins even if a sender repeats a slot.
                 if (key=="head") msg.accMask &= ~3u;
                 if (key=="eyes") msg.accMask &= ~4u;
@@ -369,14 +379,44 @@ public:
                 if (key=="eyes" && raw=="\"sunglasses\"") msg.accMask |= 4;
                 if (key=="neck" && raw=="\"bowtie\"") msg.accMask |= 8;
                 if (key=="neck" && raw=="\"scarf\"") msg.accMask |= 16;
+            } else if (nested == 2) {
+                double val = 0;
+                if (key == "hunger" && parseNumber(raw, val)) msg.careHunger = val;
+                else if (key == "cleanliness" && parseNumber(raw, val)) msg.careCleanliness = val;
+                else if (key == "vibrant") msg.careVibrant = (raw == "true");
+                else if (key == "hungry") msg.careHungry = (raw == "true");
+                else if (key == "dirty") msg.careDirty = (raw == "true");
+            } else if (nested == 3) {
+                double val = 0;
+                if (key == "foodCount" && parseNumber(raw, val)) msg.foodCount = std::max(0, static_cast<int>(std::llround(val)));
+                else if (key == "careCount" && parseNumber(raw, val)) msg.careCount = std::max(0, static_cast<int>(std::llround(val)));
             } else if (key == "equipped") {
                 JsonMsg equipment;
-                msg.hasEquipment = JsonParser(raw).parse(equipment,true);
+                msg.hasEquipment = JsonParser(raw).parse(equipment, 1);
                 msg.accMask = equipment.accMask;
+            } else if (key == "care") {
+                JsonMsg careObj;
+                if (JsonParser(raw).parse(careObj, 2)) {
+                    msg.hasCare = true;
+                    msg.careHunger = careObj.careHunger;
+                    msg.careCleanliness = careObj.careCleanliness;
+                    msg.careVibrant = careObj.careVibrant;
+                    msg.careHungry = careObj.careHungry;
+                    msg.careDirty = careObj.careDirty;
+                }
+            } else if (key == "supplies") {
+                JsonMsg supObj;
+                if (JsonParser(raw).parse(supObj, 3)) {
+                    msg.hasSupplies = true;
+                    msg.foodCount = supObj.foodCount;
+                    msg.careCount = supObj.careCount;
+                }
             } else if (key == "name" || key == "itemId") {
                 JsonParser(raw).parseString(key=="name"?msg.name:msg.itemId);
             } else if (key == "staminaGain") {
                 if (!parseNumber(raw,msg.staminaGain)) return false;
+            } else if (key == "cleanlinessGain") {
+                if (!parseNumber(raw,msg.cleanlinessGain)) return false;
             } else if (key == "type" && raw.size() >= 2 && raw.front() == '"') {
                 JsonParser sp(raw);
                 sp.parseString(msg.type);
@@ -598,12 +638,32 @@ struct Pet {
 
     // Unified 0..100 stamina pool shared across play and on-duty work modes.
     double stamina = kStaminaMax;
+    bool careHungry = false;
+    bool careDirty = false;
+    bool careVibrant = true;
+    int foodCount = 0;
+    int careCount = 0;
     double feast = 0;
     bool richSnack = false;
+    double careAnim = 0.0;
+    double careDuration = 3.2;
+    bool careIsBath = false;
     bool renderFeast(double dt, double scale) {
         if (feast<=0) return false;
         feast=std::max(0.,feast-dt);
         cat.show(atlas,coatFrame(richSnack ? black_purr360 : black_sit, -kPi/4, 1-feast/3.2),scale/kBakeScale,x,y);
+        yarn.hide();
+        return true;
+    }
+    bool renderCare(double dt, double scale) {
+        if (careAnim <= 0.0) return false;
+        careAnim = std::max(0.0, careAnim - dt);
+        double elapsed = careDuration - careAnim;
+        Clip clip = careIsBath ? black_purr360 : (elapsed < 1.28 ? black_roll : black_sit);
+        double prog = careIsBath
+            ? std::clamp(elapsed / careDuration, 0.0, 0.999)
+            : (elapsed < 1.28 ? std::fmod(elapsed / 0.64, 1.0) : std::fmod((elapsed - 1.28) / 4.0, 1.0));
+        cat.show(atlas, coatFrame(clip, -kPi / 4.0, prog), scale / kBakeScale, x, y);
         yarn.hide();
         return true;
     }
@@ -691,6 +751,12 @@ struct Pet {
         coatIndex = nextIdx;
         cat.accMask = 0;
         feast = 0;
+        careAnim = 0.0;
+        careHungry = false;
+        careDirty = false;
+        careVibrant = true;
+        foodCount = 0;
+        careCount = 0;
         resetPlayPacer();
         suspendRoam(true);
     }
@@ -1267,6 +1333,7 @@ struct Pet {
         double dx = static_cast<double>(p.x - last.x);
         double dy = static_cast<double>(p.y - last.y);
         if (!drag && renderFeast(dt,s)) {last=p; return kMinInterval;}
+        if (!drag && renderCare(dt,s)) {last=p; return kMinInterval;}
         PlayStepResult step = stepPlayState(p, t, dt, s);
         double hz = step.hz;
 
@@ -1305,6 +1372,7 @@ struct Pet {
         }
 
         if (renderFeast(dt,s)) return kMinInterval;
+        if (renderCare(dt,s)) return kMinInterval;
         if (petPurrRemaining > 0.0) {
             petPurrRemaining = std::max(0.0, petPurrRemaining - dt);
             double progress = std::clamp((2.6 - petPurrRemaining) / 2.6, 0.0, 0.999);
@@ -1767,6 +1835,11 @@ struct App {
         io->writeLine("{\"type\":\"ack_alert\",\"seq\":" + seq + "}");
     }
 
+    void emitQuickAction(const char* action) {
+        if (!companionStdio || !action) return;
+        io->writeLine(std::string("{\"type\":\"quick_action\",\"action\":\"") + action + "\"}");
+    }
+
     void emitReady() {
         if (!companionStdio) return;
         std::string line = std::string("{\"type\":\"ready\",\"platform\":\"win32\",\"arch\":\"x64\",\"cursorMode\":\"")
@@ -1859,29 +1932,57 @@ struct App {
         dirty = true;
     }
 
-    void menu() {
+    void menu(bool compact = false) {
         HMENU m = CreatePopupMenu();
         auto add = [&](UINT id, const wchar_t* name, bool on = false) {
             AppendMenu(m, MF_STRING | (on ? MF_CHECKED : 0), id, name);
         };
-        add(200, L"营业模式（联动 Agent）", mode == Mode::Work);
-        add(201, L"玩耍模式（激光逗猫）", mode == Mode::Play);
-        add(202, L"暂停", mode == Mode::Paused);
-        AppendMenu(m, MF_SEPARATOR, 0, nullptr);
-        for (int i = 0; i < kCoatCount; ++i) {
-            add(static_cast<UINT>(10 + i), kPetCatalog[i].label, pet.coatIndex == i);
+        auto addQuickItems = [&]() {
+            bool canFeed = (mode != Mode::Paused) && (pet.foodCount > 0);
+            bool canCare = (mode != Mode::Paused) && (pet.careCount > 0);
+            std::wstring feedLabel = (mode == Mode::Paused)
+                ? L"快捷喂食（已暂停）"
+                : (pet.foodCount > 0
+                    ? (L"快捷喂食 (" + std::to_wstring(pet.foodCount) + L")")
+                    : L"快捷喂食（无口粮）");
+            std::wstring careLabel = (mode == Mode::Paused)
+                ? L"快捷护理（已暂停）"
+                : (pet.careCount > 0
+                    ? (L"快捷护理 (" + std::to_wstring(pet.careCount) + L")")
+                    : L"快捷护理（无日用品）");
+            AppendMenu(m, MF_STRING | (canFeed ? 0 : (MF_GRAYED | MF_DISABLED)), 400, feedLabel.c_str());
+            AppendMenu(m, MF_STRING | (canCare ? 0 : (MF_GRAYED | MF_DISABLED)), 401, careLabel.c_str());
+        };
+        if (compact) {
+            addQuickItems();
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            add(200, L"营业模式（联动 Agent）", mode == Mode::Work);
+            add(201, L"玩耍模式（激光逗猫）", mode == Mode::Play);
+            add(202, L"暂停", mode == Mode::Paused);
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            add(4, L"退出猫猫光标");
+        } else {
+            add(200, L"营业模式（联动 Agent）", mode == Mode::Work);
+            add(201, L"玩耍模式（激光逗猫）", mode == Mode::Play);
+            add(202, L"暂停", mode == Mode::Paused);
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            addQuickItems();
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            for (int i = 0; i < kCoatCount; ++i) {
+                add(static_cast<UINT>(10 + i), kPetCatalog[i].label, pet.coatIndex == i);
+            }
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            add(55, L"小", pet.size == 55);
+            add(78, L"中", pet.size == 78);
+            add(116, L"大", pet.size == 116);
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            add(300, L"低占用模式", lowPower);
+            if (!companionStdio) {
+                add(301, L"始终保留系统指针", alwaysKeep);
+            }
+            AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+            add(4, L"退出猫猫光标");
         }
-        AppendMenu(m, MF_SEPARATOR, 0, nullptr);
-        add(55, L"小", pet.size == 55);
-        add(78, L"中", pet.size == 78);
-        add(116, L"大", pet.size == 116);
-        AppendMenu(m, MF_SEPARATOR, 0, nullptr);
-        add(300, L"低占用模式", lowPower);
-        if (!companionStdio) {
-            add(301, L"始终保留系统指针", alwaysKeep);
-        }
-        AppendMenu(m, MF_SEPARATOR, 0, nullptr);
-        add(4, L"退出猫猫光标");
 
         POINT p{};
         GetCursorPos(&p);
@@ -1907,6 +2008,10 @@ struct App {
             lowPower = !lowPower; changed = true;
         } else if (id == 301) {
             alwaysKeep = !alwaysKeep; changed = true;
+        } else if (id == 400) {
+            if (mode != Mode::Paused && pet.foodCount > 0) emitQuickAction("quick_feed");
+        } else if (id == 401) {
+            if (mode != Mode::Paused && pet.careCount > 0) emitQuickAction("quick_care");
         }
         if (changed) {
             applyModeVisuals();
@@ -1940,6 +2045,15 @@ struct App {
                     if (idx >= 0) pet.setCoatIndex(idx);
                 }
                 if (msg.hasEquipment) pet.cat.accMask = msg.accMask;
+                if (msg.hasCare) {
+                    pet.careHungry = msg.careHungry;
+                    pet.careDirty = msg.careDirty;
+                    pet.careVibrant = msg.careVibrant;
+                }
+                if (msg.hasSupplies) {
+                    pet.foodCount = std::max(0, msg.foodCount);
+                    pet.careCount = std::max(0, msg.careCount);
+                }
                 if (msg.hasScale && msg.scale > 0.0) {
                     pet.size = std::clamp(static_cast<int>(std::lround(msg.scale * 100.0)), 30, 200);
                 }
@@ -1960,6 +2074,18 @@ struct App {
                 }
                 pet.feast=3.2;
                 dirty=true;
+            } else if (msg.type == "action" && msg.name == "care" && mode != Mode::Paused
+                       && (!msg.hasCoat || coatIndexFromString(msg.coat) == pet.coatIndex)
+                       && (msg.itemId == "groomBrush" || msg.itemId == "bubbleBath")) {
+                pet.careIsBath = (msg.itemId == "bubbleBath");
+                pet.careDuration = pet.careIsBath ? 3.6 : 3.2;
+                pet.careAnim = pet.careDuration;
+                if (pet.careIsBath) {
+                    pet.stamina = std::min(kStaminaMax, pet.stamina + std::clamp(msg.staminaGain, 0.0, 15.0));
+                    pet.playResting = pet.playWaking = false;
+                    if (pet.roamState == RoamState::Exhausted) pet.suspendRoam(true);
+                }
+                dirty = true;
             } else if (msg.type == "agent") {
                 AgentState next = AgentState::Idle;
                 if (msg.hasState && agentStateFromString(msg.state, next)) {
@@ -2056,7 +2182,7 @@ struct App {
                 dirty = true;
             }
         } else if (msg == WM_RBUTTONUP) {
-            menu();
+            menu(true);
         }
     }
 
@@ -2081,7 +2207,7 @@ struct App {
                 self->dirty = true;
             }
             if (msg == kMsgTray) {
-                if (lp == WM_RBUTTONUP) self->menu();
+                if (lp == WM_RBUTTONUP) self->menu(false);
                 if (lp == WM_LBUTTONDBLCLK) self->togglePause();
             }
             if (msg == kMsgStdioCmd) {

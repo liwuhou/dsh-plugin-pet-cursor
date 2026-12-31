@@ -1044,7 +1044,55 @@ test('stage equips three slots, restores stamina once and wakes a resting Wubai 
     const basePose = sandbox.CatClips.clips.sit.pose(0, 0)
     const drawn = realDraw(fakeCtx, basePose, { coat: 'wubai', feedFx: { itemId: 'cannedFood', progress: 0.4 } })
     assert.ok(drawn && paints > 10)
+
+    // Care actions: groomBrush (3.2s) & bubbleBath (3.6s, +15 stamina, wakes bellyPant)
+    assert.equal(engine.care({ coat: 'orange', itemId: 'groomBrush' }), false)
+    assert.equal(engine.care({ coat: 'wubai', itemId: 'groomBrush', cleanlinessGain: 40, staminaGain: 0 }), true)
+    engine.stepTestFrame(100)
+    assert.equal(render.careFx.itemId, 'groomBrush')
+    const brushDrawn = realDraw(fakeCtx, basePose, { coat: 'wubai', careFx: { itemId: 'groomBrush', progress: 0.42 } })
+    assert.ok(brushDrawn)
+    for (let i = 0; i < 32; i++) engine.stepTestFrame(100)
+    assert.equal(render.careFx, null)
+
+    // Exhaust Wubai again and wake via bubbleBath (+15 stamina)
+    for (let i = 0; i < 600 && !engine.playPacer.resting; i++) {
+      engine.input(Math.floor(i / 20) % 2 ? 100 : 1180, 400, 'wubai', 0.78)
+      engine.stepTestFrame(50)
+    }
+    assert.equal(engine.playPacer.resting, true)
+    const beforeBath = engine.getTestState().stamina
+    assert.equal(engine.care({ coat: 'wubai', itemId: 'bubbleBath', cleanlinessGain: 95, staminaGain: 15 }), true)
+    assert.equal(engine.getTestState().stamina, Math.min(100, beforeBath + 15))
+    assert.equal(engine.playPacer.state, 'waking')
+    engine.stepTestFrame(100)
+    assert.equal(render.careFx.itemId, 'bubbleBath')
+    const bathDrawn = realDraw(fakeCtx, basePose, { coat: 'wubai', careFx: { itemId: 'bubbleBath', progress: 0.45 } })
+    assert.ok(bathDrawn)
+
+    // Idle careHint renders only in work+idle, yields to busy Agent states and careFx/feedFx
+    // Use a fresh engine switch through paused -> work so wake/bellyPant from the play test is cleared cleanly.
+    engine.setConfig({ mode: 'paused' })
+    engine.setConfig({ mode: 'work', coat: 'wubai', care: { hunger: 20, cleanliness: 20, vibrant: false, hungry: true, dirty: true } })
+    engine.setAgentState({ state: 'idle', seq: 1 })
+    engine.stepTestFrame(50)
+    assert.deepEqual({ hungry: render.careHint?.hungry, dirty: render.careHint?.dirty }, { hungry: true, dirty: true })
+    engine.setAgentState({ state: 'thinking', seq: 2 })
+    engine.stepTestFrame(50)
+    assert.equal(render.careHint, null)
+    engine.setAgentState({ state: 'waiting_approval', seq: 3 })
+    engine.stepTestFrame(50)
+    assert.equal(render.careHint, null)
+    const hintHungryDrawn = realDraw(fakeCtx, basePose, { coat: 'wubai', careHint: { hungry: true, dirty: false, phase: 0.4, weight: 1 } })
+    const hintDirtyDrawn = realDraw(fakeCtx, basePose, { coat: 'wubai', careHint: { hungry: false, dirty: true, phase: 0.3, weight: 1 } })
+    assert.ok(hintHungryDrawn && hintDirtyDrawn)
+
+    // 0-pixel baseline regression check: cat.js wrapper returns drawBare directly when no FX/accessories/careHint
+    const catSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Resources', 'cat.js'), 'utf8')
+    assert.match(catSrc, /if \(!feeding && !caring && !hasCareHint && !items\?\.head && !items\?\.eyes && !items\?\.neck\) return drawBare\(ctx, pose, opts\);/)
+
     engine.setConfig({ coat: 'orange' })
     assert.deepEqual({ ...engine.getTestState().equipped }, {})
+    assert.equal(engine.getTestState().careState.hungry, false)
   } finally { engine.stopCat() }
 })

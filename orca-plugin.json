@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pet-cursor",
   "name": "桌面萌宠 (Pet Cursor)",
-  "version": "1.6.0",
-  "description": "10 种 3D 骨骼桌面萌宠（含美短·可乐、英短·元宝与银渐层·五百），营业与 Agent Token 赚金币，独立钱包、商店、装扮和零食投喂，实时联动本机 Orca 全部工作区（含 Bot 会话）与 DSH Agent 状态。 Earn coins, dress and feed each pet.",
+  "version": "1.7.0",
+  "description": "10 种 3D 骨骼桌面萌宠（含美短·可乐、英短·元宝与银渐层·五百），轻养成三围（体力/饱食/清洁）、元气满满 +20% Buff、洗护日用品、独立钱包商店装扮与右键快捷护理，实时联动本机 Orca 与 DSH Agent 状态。",
   "author": {
     "name": "liwuhou",
     "url": "https://github.com/liwuhou"

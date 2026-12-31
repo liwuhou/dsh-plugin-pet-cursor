@@ -496,9 +496,9 @@
         })
       },
       applyAction: function (action) {
-        if (engine && activeInWindow() && action && action.name === 'feed' && action.coat === currentConfig.coat) {
-          engine.feed(action)
-        }
+        if (!engine || !activeInWindow() || !action || action.coat !== currentConfig.coat) return
+        if (action.name === 'feed') engine.feed(action)
+        else if (action.name === 'care' && engine.care) engine.care(action)
       },
       applyAgentState: function (agentState) {
         if (!agentState || disposed) return

@@ -48,9 +48,9 @@ function readPackageVersion() {
   try {
     const raw = fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')
     const parsed = JSON.parse(raw)
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.6.0'
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.7.0'
   } catch {
-    return '1.6.0'
+    return '1.7.0'
   }
 }
 
@@ -299,6 +299,7 @@ export function createCatCursorHost(ctx, options = {}) {
       maxRestarts: options.maxRestarts,
       onConfigChanged: callbacks.onConfigChanged,
       onAckAlert: callbacks.onAckAlert,
+      onQuickAction: callbacks.onQuickAction,
       onStats: callbacks.onStats,
       onAliveChange: callbacks.onAliveChange,
       onUnexpectedExit: callbacks.onUnexpectedExit,

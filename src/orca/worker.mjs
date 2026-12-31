@@ -71,6 +71,7 @@ function createCheckMockCompanion() {
     start() { alive = true; return true },
     async stop() { alive = false },
     sendConfig() { return true },
+    sendAction() { return true },
     sendAgent() { return true },
     async dispose() { alive = false },
   }
@@ -301,6 +302,7 @@ export default function activate(orca) {
         dshHome: path.join(os.homedir(), '.pet-cursor'),
         onConfigChanged: callbacks.onConfigChanged,
         onAckAlert: callbacks.onAckAlert,
+        onQuickAction: callbacks.onQuickAction,
         onStats: callbacks.onStats,
         onAliveChange: callbacks.onAliveChange,
         onUnexpectedExit: callbacks.onUnexpectedExit,

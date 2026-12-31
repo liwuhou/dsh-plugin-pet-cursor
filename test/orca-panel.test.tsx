@@ -102,14 +102,17 @@ test('shop, equipment and feeding send only scoped actions to the worker', async
           .map(id => [id, { coins: id === 'wubai' ? 202 : 0 }])),
       current: {
         coins: 202, equipped: { head: 'crown' }, ownedAccessories: ['crown'],
-        inventory: { driedFish: 2, freezeDried: 1, cannedFood: 1 },
-        stats: { totalEarnedCoins: 382, totalWorkCoins: 2, totalTokenCoins: 380 },
+        inventory: { driedFish: 2, freezeDried: 1, cannedFood: 1, groomBrush: 1, bubbleBath: 1 },
+        care: { hunger: 85, cleanliness: 24, vibrant: false, hungry: false, dirty: true },
+        stats: { totalEarnedCoins: 382, totalWorkCoins: 2, totalTokenCoins: 380, totalFed: 0, totalCared: 0 },
       },
       catalog: [
         { id: 'crown', name: '小皇冠', slot: 'head', price: 225 },
-        { id: 'driedFish', name: '香脆小鱼干', staminaGain: 35, price: 25 },
-        { id: 'freezeDried', name: '冻干肉肉条', staminaGain: 75, price: 50 },
-        { id: 'cannedFood', name: '美味罐头', staminaGain: 90, price: 60 },
+        { id: 'driedFish', name: '香脆小鱼干', staminaGain: 35, hungerGain: 30, price: 25 },
+        { id: 'freezeDried', name: '冻干肉肉条', staminaGain: 75, hungerGain: 65, price: 50 },
+        { id: 'cannedFood', name: '美味罐头', staminaGain: 90, hungerGain: 95, price: 60 },
+        { id: 'groomBrush', name: '柔顺梳毛刷', cleanlinessGain: 40, staminaGain: 0, price: 25 },
+        { id: 'bubbleBath', name: '香波泡泡浴', cleanlinessGain: 95, staminaGain: 15, price: 55 },
       ],
     },
   }
@@ -121,21 +124,30 @@ test('shop, equipment and feeding send only scoped actions to the worker', async
     },
   })
   panel = await mount(panelModule, { host })
+  assert.ok(panel.find({ text: /饱食 85%/ }))
+  assert.ok(panel.find({ text: /清洁 24%/ }))
+  assert.ok(panel.find({ text: '该洗澡啦' }))
   await panel.press({ role: 'button', text: /投喂 香脆小鱼干/ })
   await panel.press({ role: 'button', text: /投喂 美味罐头/ })
+  await panel.press({ role: 'button', text: /护理 柔顺梳毛刷/ })
   await panel.select({ label: '萌宠面板' }, 'shop')
-  await panel.press({ role: 'button', text: '购买 · 25 币' })
+  assert.ok(panel.find({ text: /永久装扮/ }))
+  assert.ok(panel.find({ text: /美味口粮/ }))
+  assert.ok(panel.find({ text: /洗护日用品/ }))
   await panel.press({ role: 'button', text: '购买 · 60 币' })
+  await panel.press({ role: 'button', text: '购买 · 55 币' })
   await panel.select({ label: '萌宠面板' }, 'dress')
   await panel.press({ role: 'button', text: '摘下小皇冠' })
   await panel.press({ role: 'button', text: '全部卸下' })
   await panel.select({ label: '萌宠面板' }, 'settings')
   assert.ok(panel.find({ text: /营业每 5 分钟 \+1 币（12 币\/时）/ }))
+  assert.ok(panel.find({ text: /元气满满/ }))
   assert.deepEqual(JSON.parse(JSON.stringify(actions)), [
     { type: 'feed_pet', coat: 'wubai', itemId: 'driedFish' },
     { type: 'feed_pet', coat: 'wubai', itemId: 'cannedFood' },
-    { type: 'buy_food', coat: 'wubai', itemId: 'driedFish' },
+    { type: 'use_care', coat: 'wubai', itemId: 'groomBrush' },
     { type: 'buy_food', coat: 'wubai', itemId: 'cannedFood' },
+    { type: 'buy_care', coat: 'wubai', itemId: 'bubbleBath' },
     { type: 'unequip_slot', coat: 'wubai', itemId: 'crown', slot: 'head' },
     { type: 'unequip_all', coat: 'wubai' },
   ])
@@ -154,7 +166,7 @@ test('hidden version 5-tap unlocks devMode and dev sandbox buttons emit scoped a
       pets: Object.fromEntries(
         ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai']
           .map(id => [id, { coins: 0 }])),
-      current: { coins: 0, equipped: {}, ownedAccessories: [], inventory: { driedFish: 0, freezeDried: 0, cannedFood: 0 }, stats: { totalEarnedCoins: 0, totalWorkCoins: 0, totalTokenCoins: 0 } },
+      current: { coins: 0, equipped: {}, ownedAccessories: [], inventory: { driedFish: 0, freezeDried: 0, cannedFood: 0, groomBrush: 0, bubbleBath: 0 }, care: { hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false }, stats: { totalEarnedCoins: 0, totalWorkCoins: 0, totalTokenCoins: 0 } },
       catalog: [],
     },
   }
@@ -173,7 +185,7 @@ test('hidden version 5-tap unlocks devMode and dev sandbox buttons emit scoped a
   panel = await mount(panelModule, { host })
   await panel.select({ label: '萌宠面板' }, 'settings')
   for (let i = 0; i < 5; i++) {
-    await panel.press({ role: 'button', text: 'v1.6.0' })
+    await panel.press({ role: 'button', text: 'v1.7.0' })
   }
   assert.deepEqual(patches, [{ devMode: true }])
 
@@ -188,8 +200,10 @@ test('hidden version 5-tap unlocks devMode and dev sandbox buttons emit scoped a
   assert.ok(panel.find({ text: /已自动备份正式存档，随时可无损还原/ }))
   await panel.press({ role: 'button', text: '+500 币' })
   await panel.press({ role: 'button', text: '解锁全部装扮' })
-  await panel.press({ role: 'button', text: '零食各 +3' })
+  await panel.press({ role: 'button', text: '物资各 +3（含洗护）' })
   await panel.press({ role: 'button', text: '重置当前宠物' })
+  await panel.press({ role: 'button', text: '模拟饿/脏 (20)' })
+  await panel.press({ role: 'button', text: '回满三围 (100)' })
   await panel.press({ role: 'button', text: '退出并还原正式存档' })
   await panel.press({ role: 'button', text: '退出（保留当前数据）' })
   assert.deepEqual(JSON.parse(JSON.stringify(actions)), [
@@ -197,6 +211,8 @@ test('hidden version 5-tap unlocks devMode and dev sandbox buttons emit scoped a
     { type: 'dev_unlock_all', coat: 'wubai' },
     { type: 'dev_add_food', coat: 'wubai' },
     { type: 'dev_reset_pet', coat: 'wubai' },
+    { type: 'dev_simulate_low_care', coat: 'wubai' },
+    { type: 'dev_refill_care', coat: 'wubai' },
     { type: 'dev_exit_restore', coat: 'wubai' },
     { type: 'dev_exit_keep', coat: 'wubai' },
   ])

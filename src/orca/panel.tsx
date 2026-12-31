@@ -47,6 +47,16 @@ interface Product {
   slot?: string
   price: number
   staminaGain?: number
+  hungerGain?: number
+  cleanlinessGain?: number
+}
+
+interface CareState {
+  hunger: number
+  cleanliness: number
+  vibrant: boolean
+  hungry: boolean
+  dirty: boolean
 }
 
 interface PetSnapshot {
@@ -60,7 +70,8 @@ interface PetSnapshot {
       equipped: Record<string, string | null>
       ownedAccessories: string[]
       inventory: Record<string, number>
-      stats: { totalEarnedCoins: number; totalWorkCoins: number; totalTokenCoins: number }
+      stats: { totalEarnedCoins: number; totalWorkCoins: number; totalTokenCoins: number; totalFed?: number; totalCared?: number }
+      care?: CareState
     }
   }
   stamina?: number
@@ -263,6 +274,12 @@ export default function PetControlPanel() {
   const locked = busy || !wallet || cfg.mode === 'paused'
   const slots: Record<string, string> = { head: '头顶', eyes: '眼部', neck: '颈部' }
   const outfit = catalog.filter(i => i.slot && wallet?.equipped[i.slot] === i.id)
+  const accessories = catalog.filter(i => Boolean(i.slot))
+  const careItems = catalog.filter(i => Boolean(i.cleanlinessGain))
+  const foodItems = catalog.filter(i => !i.slot && !i.cleanlinessGain && Boolean(i.hungerGain || i.staminaGain))
+  const care: CareState = wallet?.care ?? { hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false }
+  const hungerPct = Math.round(care.hunger)
+  const cleanPct = Math.round(care.cleanliness)
   const stamina = snapshot.stamina ?? 100
   const agentStateKey = snapshot.agentState?.state ?? 'idle'
   const stateInfo = STATE_META[agentStateKey] ?? STATE_META.idle
@@ -286,11 +303,19 @@ export default function PetControlPanel() {
           </Button>
           <Button size="xs" variant="outline" tone="warning" disabled={busy || !wallet}
             onPress={() => transact('dev_add_food', cfg.coat)}>
-            零食各 +3
+            物资各 +3（含洗护）
           </Button>
           <Button size="xs" variant="outline" tone="danger" disabled={busy || !wallet}
             onPress={() => transact('dev_reset_pet', cfg.coat)}>
             重置当前宠物
+          </Button>
+          <Button size="xs" variant="outline" tone="warning" disabled={busy || !wallet}
+            onPress={() => transact('dev_simulate_low_care', cfg.coat)}>
+            模拟饿/脏 (20)
+          </Button>
+          <Button size="xs" variant="outline" tone="success" disabled={busy || !wallet}
+            onPress={() => transact('dev_refill_care', cfg.coat)}>
+            回满三围 (100)
           </Button>
         </Grid>
         {showExit && (
@@ -339,9 +364,23 @@ export default function PetControlPanel() {
             <Row gap="xs" wrap align="center">
               {devMode && <Badge tone="danger">DEV</Badge>}
               <Badge tone="warning">{wallet ? `${wallet.coins} 币` : '同步中'}</Badge>
+              {wallet && care.vibrant && <Badge tone="success">✨ 元气 +20%</Badge>}
+              {wallet && care.hungry && <Badge tone="warning">有点饿了</Badge>}
+              {wallet && care.dirty && <Badge tone="warning">该洗澡啦</Badge>}
               {outfit.map(i => <Badge key={i.id}>{i.name}</Badge>)}
             </Row>
-            <Progress label={`体力 ${stamina}%`} value={stamina / 100} />
+            <Row gap="xs" wrap align="center">
+              <Text size="xs" muted>{`体力 ${stamina}%`}</Text>
+              <Progress label={`体力 ${stamina}%`} value={stamina / 100} />
+            </Row>
+            <Row gap="xs" wrap align="center">
+              <Text size="xs" muted>{`饱食 ${hungerPct}%`}</Text>
+              <Progress label={`饱食 ${hungerPct}%`} value={hungerPct / 100} />
+            </Row>
+            <Row gap="xs" wrap align="center">
+              <Text size="xs" muted>{`清洁 ${cleanPct}%`}</Text>
+              <Progress label={`清洁 ${cleanPct}%`} value={cleanPct / 100} />
+            </Row>
             <Row gap="xs" wrap align="center">
               <Badge tone={stateInfo.tone}>{stateInfo.label}</Badge>
               <Badge tone={snapshot.role === 'leader' ? 'success' : 'neutral'}>
@@ -419,21 +458,39 @@ export default function PetControlPanel() {
                 ))}
               </Grid>
             </Card>
-            <Card title="零食背包">
+            <Card title="美味口粮">
               <Stack gap="xs">
-                {catalog.filter(i => i.staminaGain).map(i => (
-                  <Button key={i.id} size="sm" disabled={locked || !wallet?.inventory[i.id]}
-                    onPress={() => transact('feed_pet', cfg.coat, i.id)}>
-                    {`投喂 ${i.name} × ${wallet?.inventory[i.id]} · 体力 +${i.staminaGain}`}
-                  </Button>
-                ))}
+                {foodItems.map(i => {
+                  const stock = wallet?.inventory[i.id] ?? 0
+                  const gainText = `体力 +${i.staminaGain ?? 0}${i.hungerGain ? ` · 饱食 +${i.hungerGain}` : ''}`
+                  return (
+                    <Button key={i.id} size="sm" disabled={locked || !stock}
+                      onPress={() => transact('feed_pet', cfg.coat, i.id)}>
+                      {`投喂 ${i.name} × ${stock} · ${gainText}${stock === 0 ? '（去商店补充）' : ''}`}
+                    </Button>
+                  )
+                })}
+              </Stack>
+            </Card>
+            <Card title="洗护日用">
+              <Stack gap="xs">
+                {careItems.map(i => {
+                  const stock = wallet?.inventory[i.id] ?? 0
+                  const gainText = `清洁 +${i.cleanlinessGain ?? 0}${i.staminaGain ? ` · 体力 +${i.staminaGain}` : ''}`
+                  return (
+                    <Button key={i.id} size="sm" disabled={locked || !stock}
+                      onPress={() => transact('use_care', cfg.coat, i.id)}>
+                      {`护理 ${i.name} × ${stock} · ${gainText}${stock === 0 ? '（去商店补充）' : ''}`}
+                    </Button>
+                  )
+                })}
               </Stack>
             </Card>
             {renderDevCard(true)}
             <Row align="center">
               <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
                 onPress={() => onVersionTap(devMode)}>
-                v1.6.0
+                v1.7.0
               </Button>
             </Row>
           </Stack>
@@ -441,20 +498,60 @@ export default function PetControlPanel() {
         <Tab value="shop" label="商店">
           <Stack gap="sm">
             {renderDevCard(false)}
-            <Card title={`${coatLabel(cfg.coat)}的商店`} description="每只宠物拥有独立的钱包与背包">
+            <Card title="永久装扮" description={`${coatLabel(cfg.coat)}专属衣柜，同槽可替换`}>
               <Stack gap="sm">
-                {catalog.map(i => {
+                {accessories.map(i => {
                   const owned = wallet?.ownedAccessories.includes(i.id)
                   const missing = i.price - (wallet?.coins ?? 0)
                   return (
                     <Stack key={i.id} gap="xs">
                       <Row gap="xs" wrap>
                         <Text weight="medium">{i.name}</Text>
-                        <Badge>{i.slot ? slots[i.slot] : `库存 ${wallet?.inventory[i.id]} · 体力 +${i.staminaGain}`}</Badge>
+                        <Badge>{slots[i.slot!]}</Badge>
                       </Row>
                       <Button size="sm" disabled={locked || owned || missing > 0}
-                        onPress={() => transact(i.slot ? 'buy_accessory' : 'buy_food', cfg.coat, i.id)}>
+                        onPress={() => transact('buy_accessory', cfg.coat, i.id)}>
                         {owned ? '已拥有' : missing > 0 ? `${i.price} 币 · 还差 ${missing} 币` : `购买 · ${i.price} 币`}
+                      </Button>
+                    </Stack>
+                  )
+                })}
+              </Stack>
+            </Card>
+            <Card title="美味口粮" description="恢复体力与饱食度">
+              <Stack gap="sm">
+                {foodItems.map(i => {
+                  const stock = wallet?.inventory[i.id] ?? 0
+                  const missing = i.price - (wallet?.coins ?? 0)
+                  return (
+                    <Stack key={i.id} gap="xs">
+                      <Row gap="xs" wrap>
+                        <Text weight="medium">{i.name}</Text>
+                        <Badge>{`库存 ${stock} · 体力 +${i.staminaGain ?? 0}${i.hungerGain ? ` · 饱食 +${i.hungerGain}` : ''}`}</Badge>
+                      </Row>
+                      <Button size="sm" disabled={locked || missing > 0}
+                        onPress={() => transact('buy_food', cfg.coat, i.id)}>
+                        {missing > 0 ? `${i.price} 币 · 还差 ${missing} 币` : `购买 · ${i.price} 币`}
+                      </Button>
+                    </Stack>
+                  )
+                })}
+              </Stack>
+            </Card>
+            <Card title="洗护日用品" description="恢复清洁度，泡泡浴兼可振作精神">
+              <Stack gap="sm">
+                {careItems.map(i => {
+                  const stock = wallet?.inventory[i.id] ?? 0
+                  const missing = i.price - (wallet?.coins ?? 0)
+                  return (
+                    <Stack key={i.id} gap="xs">
+                      <Row gap="xs" wrap>
+                        <Text weight="medium">{i.name}</Text>
+                        <Badge>{`库存 ${stock} · 清洁 +${i.cleanlinessGain ?? 0}${i.staminaGain ? ` · 体力 +${i.staminaGain}` : ''}`}</Badge>
+                      </Row>
+                      <Button size="sm" disabled={locked || missing > 0}
+                        onPress={() => transact('buy_care', cfg.coat, i.id)}>
+                        {missing > 0 ? `${i.price} 币 · 还差 ${missing} 币` : `购买 · ${i.price} 币`}
                       </Button>
                     </Stack>
                   )
@@ -490,7 +587,7 @@ export default function PetControlPanel() {
             <Row align="center">
               <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
                 onPress={() => onVersionTap(devMode)}>
-                v1.6.0
+                v1.7.0
               </Button>
             </Row>
           </Stack>
@@ -539,7 +636,7 @@ export default function PetControlPanel() {
                 <Stack gap="xs">
                   <Text>{`营业保底 ${wallet.stats.totalWorkCoins} · Agent ${wallet.stats.totalTokenCoins}`}</Text>
                   <Text size="xs" muted>
-                    营业每 5 分钟 +1 币（12 币/时）；Orca 每 10 万 Token +1 币（单次上限 8 币），无 Token 活跃每 60 秒最多 +1 币；DSH 每 1 万加权 Token +1 币（单步上限 5 币）。
+                    营业每 5 分钟 +1 币（12 币/时）；Orca 每 10 万 Token +1 币（单次上限 8 币），无 Token 活跃每 60 秒最多 +1 币；DSH 每 1 万加权 Token +1 币（单步上限 5 币）。饱食度与清洁度均 ≥70 时享「元气满满」+20% 无损进位加成。
                   </Text>
                 </Stack>
               </Card>
@@ -548,7 +645,7 @@ export default function PetControlPanel() {
             <Row align="center">
               <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
                 onPress={() => onVersionTap(devMode)}>
-                v1.6.0
+                v1.7.0
               </Button>
             </Row>
           </Stack>

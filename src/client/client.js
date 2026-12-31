@@ -17,15 +17,21 @@ window.__ModuleLoader__.load({
     var zh = {
       title: '桌面萌宠',
       interact: '互动', shop: '商店', dress: '装扮', settings: '设置', stamina: '体力',
+      hunger: '饱食', cleanliness: '清洁', care: '护理',
+      vibrantBadge: '✨ 元气 +20%', hungryBadge: '有点饿了', dirtyBadge: '该洗澡啦',
+      shopOutfits: '永久装扮', shopFood: '美味口粮', shopCare: '洗护日用品',
+      foodBag: '美味口粮', careBag: '洗护日用', noStockHint: '去商店补充',
       coins: '币', feed: '投喂', owned: '已拥有', buy: '购买', low: '还差', stock: '库存',
       head: '头顶', eyes: '眼部', neck: '颈部', takeOff: '摘下', clear: '全部卸下',
       empty: '去商店选购', earnings: '累计收益', work: '保底', tokens: 'Agent',
-      earnRules: '营业 5 分钟 +1 币（12/时）· DSH 每 1 万加权 Token +1 币（步上限 5）· Orca 每 10 万 Token +1 币（次上限 8），无 Token 活跃 60 秒 +1 币',
+      earnRules: '营业 5 分钟 +1 币（12/时）· DSH 每 1 万加权 Token +1 币（步上限 5）· Orca 每 10 万 Token +1 币（次上限 8），无 Token 活跃 60 秒 +1 币 · 饱食与清洁 ≥70 时元气满满 +20%',
       devTitle: '开发者测试工具',
       devBackedUp: '已自动备份正式存档，随时可无损还原',
       devAddCoins: '+500 币',
       devUnlockAll: '解锁全部装扮',
-      devAddFood: '零食各 +3',
+      devAddFood: '物资各 +3（含洗护）',
+      devLowCare: '模拟饿/脏 (20)',
+      devRefillCare: '回满三围 (100)',
       devResetPet: '重置当前宠物',
       devExitRestore: '退出并还原正式存档',
       devExitKeep: '退出（保留当前数据）',
@@ -71,15 +77,21 @@ window.__ModuleLoader__.load({
     var en = {
       title: 'Desktop Pet',
       interact: 'Interact', shop: 'Shop', dress: 'Outfits', settings: 'Settings', stamina: 'Stamina',
+      hunger: 'Hunger', cleanliness: 'Clean', care: 'Care',
+      vibrantBadge: '✨ Vibrant +20%', hungryBadge: 'Hungry', dirtyBadge: 'Needs bath',
+      shopOutfits: 'Permanent Outfits', shopFood: 'Tasty Food', shopCare: 'Care Supplies',
+      foodBag: 'Food', careBag: 'Care Supplies', noStockHint: 'Restock in shop',
       coins: ' coins', feed: 'Feed', owned: 'Owned', buy: 'Buy', low: 'Need', stock: 'Stock',
       head: 'Head', eyes: 'Eyes', neck: 'Neck', takeOff: 'Remove', clear: 'Remove all',
       empty: 'Visit the shop', earnings: 'Earned', work: 'Base', tokens: 'Agent',
-      earnRules: 'On Duty +1 coin / 5m (12/h) · DSH +1 / 10k weighted tokens (max 5/step) · Orca +1 / 100k tokens (max 8/poll) or +1 / 60s activity',
+      earnRules: 'On Duty +1 coin / 5m (12/h) · DSH +1 / 10k weighted tokens (max 5/step) · Orca +1 / 100k tokens (max 8/poll) or +1 / 60s activity · +20% when hunger & clean ≥70',
       devTitle: 'Dev Sandbox',
       devBackedUp: 'Real save backed up; restore anytime',
       devAddCoins: '+500 coins',
       devUnlockAll: 'Unlock outfits',
-      devAddFood: '+3 all snacks',
+      devAddFood: '+3 all supplies',
+      devLowCare: 'Low care (20)',
+      devRefillCare: 'Refill vitals (100)',
       devResetPet: 'Reset pet',
       devExitRestore: 'Exit & restore save',
       devExitKeep: 'Exit (keep data)',
@@ -203,7 +215,15 @@ window.__ModuleLoader__.load({
       '}',
       '.dsh-pet-cursor-wallet, .dsh-pet-cursor-tabs, .dsh-pet-cursor-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }',
       '.dsh-pet-cursor-wallet { font-variant-numeric: tabular-nums; flex-wrap: wrap; }',
-      '.dsh-pet-cursor-wallet progress { height: 7px; width: 100%; accent-color: var(--dsw-alias-button-primary-fill); }',
+      '.dsh-pet-cursor-wallet progress { height: 6px; width: 100%; accent-color: var(--dsw-alias-button-primary-fill); }',
+      '.dsh-pet-cursor-vitals { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }',
+      '.dsh-pet-cursor-vital { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--dsw-alias-label-secondary); }',
+      '.dsh-pet-cursor-vital-head { display: flex; justify-content: space-between; gap: 2px; }',
+      '.dsh-pet-cursor-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }',
+      '.dsh-pet-cursor-care-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); }',
+      '.dsh-pet-cursor-care-badge.is-vibrant { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); }',
+      '.dsh-pet-cursor-care-badge.is-warn { color: var(--dsw-alias-state-warn-primary); border-color: var(--dsw-alias-state-warn-primary); }',
+      '.dsh-pet-cursor-shop-heading { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary); padding-top: 4px; border-top: 0.5px solid var(--dsw-alias-border-l2); }',
       '.dsh-pet-cursor-balance { display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }',
       '.dsh-pet-cursor-balance::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }',
       '.dsh-pet-cursor-delta { animation: pet-cursor-rise 1.8s ease-out forwards; }',
@@ -623,7 +643,11 @@ window.__ModuleLoader__.load({
 
       function stageConfig(snap) {
         var p = snap.economy && snap.economy.pets[snap.config.coat]
-        return Object.assign({}, snap.config, { equipped: p ? p.equipped : {} })
+        var cur = snap.economy && snap.economy.coat === snap.config.coat ? snap.economy.current : null
+        return Object.assign({}, snap.config, {
+          equipped: p ? p.equipped : {},
+          care: cur && cur.care ? cur.care : null,
+        })
       }
 
       function ensureStage(snap, action) {

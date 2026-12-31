@@ -378,6 +378,10 @@ test('client.js registration contract, locale parity (10 pets & 7 states), and C
   }
   assert.equal(mod.zh['mode.work'], '营业模式')
   assert.equal(mod.en['mode.work'], 'On Duty')
+  assert.equal(mod.zh['vibrantBadge'], '✨ 元气 +20%')
+  assert.equal(mod.en['vibrantBadge'], '✨ Vibrant +20%')
+  assert.equal(mod.zh['devLowCare'], '模拟饿/脏 (20)')
+  assert.equal(mod.en['devLowCare'], 'Low care (20)')
   assert.ok(mod.zh['fallback.macosBelow14'])
   assert.ok(mod.en['fallback.macosBelow14'])
 
@@ -520,14 +524,18 @@ test('quick-popover.js renders 3 snacks (25/50/60), earnRules in zh/en, and Dev 
       hasDevBackup: true,
       pets: Object.fromEntries(ALL_COATS.map((id) => [id, { coins: id === 'wubai' ? 100 : 0, equipped: {} }])),
       catalog: [
-        { id: 'driedFish', name: '香脆小鱼干', en: 'Crispy Treat', price: 25, staminaGain: 35 },
-        { id: 'freezeDried', name: '冻干肉肉条', en: 'Freeze-Dried Snack', price: 50, staminaGain: 75 },
-        { id: 'cannedFood', name: '美味罐头', en: 'Gourmet Can', price: 60, staminaGain: 90 },
+        { id: 'crown', name: '小皇冠', en: 'Mini Crown', slot: 'head', price: 225 },
+        { id: 'driedFish', name: '香脆小鱼干', en: 'Crispy Treat', price: 25, staminaGain: 35, hungerGain: 30 },
+        { id: 'freezeDried', name: '冻干肉肉条', en: 'Freeze-Dried Snack', price: 50, staminaGain: 75, hungerGain: 65 },
+        { id: 'cannedFood', name: '美味罐头', en: 'Gourmet Can', price: 60, staminaGain: 90, hungerGain: 95 },
+        { id: 'groomBrush', name: '柔顺梳毛刷', en: 'Soft Brush', price: 25, cleanlinessGain: 40, staminaGain: 0 },
+        { id: 'bubbleBath', name: '香波泡泡浴', en: 'Bubble Bath', price: 55, cleanlinessGain: 95, staminaGain: 15 },
       ],
       current: {
         coins: 100, ownedAccessories: [], equipped: { head: null, eyes: null, neck: null },
-        inventory: { driedFish: 1, freezeDried: 1, cannedFood: 1 },
-        stats: { totalEarnedCoins: 100, totalWorkCoins: 20, totalTokenCoins: 80 },
+        inventory: { driedFish: 1, freezeDried: 1, cannedFood: 1, groomBrush: 1, bubbleBath: 0 },
+        care: { hunger: 20, cleanliness: 20, vibrant: false, hungry: true, dirty: true },
+        stats: { totalEarnedCoins: 100, totalWorkCoins: 20, totalTokenCoins: 80, totalFed: 0, totalCared: 0 },
       },
     },
   }
@@ -543,8 +551,21 @@ test('quick-popover.js renders 3 snacks (25/50/60), earnRules in zh/en, and Dev 
   })
   let nodes = collectNodes(render())
   assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-badge'))
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-badge-hungry'))
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-badge-dirty'))
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-vital-hunger'))
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-vital-cleanliness'))
   assert.ok(nodes.some((n) => n.children?.includes?.('美味罐头')))
-  nodes.find((n) => n.type === 'button' && n.children.includes('settings')).props.onClick()
+  assert.ok(nodes.some((n) => n.children?.includes?.('柔顺梳毛刷')))
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-use_care-groomBrush').props.onClick()
+  nodes.find((n) => n.type === 'button' && n.children.includes('shop')).props.onClick()
+  reset()
+  const shopNodes = collectNodes(render())
+  assert.ok(shopNodes.some((n) => n.children?.includes?.('shopOutfits')))
+  assert.ok(shopNodes.some((n) => n.children?.includes?.('shopFood')))
+  assert.ok(shopNodes.some((n) => n.children?.includes?.('shopCare')))
+  shopNodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-buy_care-bubbleBath').props.onClick()
+  shopNodes.find((n) => n.type === 'button' && n.children.includes('settings')).props.onClick()
   reset()
   nodes = collectNodes(render())
   assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-box'))
@@ -553,12 +574,16 @@ test('quick-popover.js renders 3 snacks (25/50/60), earnRules in zh/en, and Dev 
   nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-unlock-all').props.onClick()
   nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-add-food').props.onClick()
   nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-reset-pet').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-low-care').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-refill-care').props.onClick()
   nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-exit-restore').props.onClick()
   nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-exit-keep').props.onClick()
   assert.deepEqual(actions.map((a) => a.type), [
-    'dev_add_coins', 'dev_unlock_all', 'dev_add_food', 'dev_reset_pet', 'dev_exit_restore', 'dev_exit_keep',
+    'use_care', 'buy_care',
+    'dev_add_coins', 'dev_unlock_all', 'dev_add_food', 'dev_reset_pet',
+    'dev_simulate_low_care', 'dev_refill_care', 'dev_exit_restore', 'dev_exit_keep',
   ])
-  assert.equal(actions[0].amount, 500)
+  assert.equal(actions[2].amount, 500)
 })
 
 test('v1.6.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host and native manifests, and ships valid orca-icon.png', () => {
@@ -625,6 +650,22 @@ test('v1.6.0 On Duty / 营业模式 display label keeps underlying work keys, al
 
   const swiftSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'main.swift'), 'utf8')
   assert.ok(swiftSrc.includes('addItem("营业模式（联动 Agent）"'))
+  assert.ok(swiftSrc.includes('func quickFeedMenuSpec()'))
+  assert.ok(swiftSrc.includes('func quickCareMenuSpec()'))
+  assert.ok(swiftSrc.includes('func addQuickActionItems(to m: NSMenu)'))
+  assert.ok(swiftSrc.includes('m.autoenablesItems = false'))
+  assert.ok(swiftSrc.includes('快捷喂食（无口粮）'))
+  assert.ok(swiftSrc.includes('快捷护理（无日用品）'))
+  assert.ok(swiftSrc.includes('快捷喂食（已暂停）'))
+  assert.ok(swiftSrc.includes('快捷护理（已暂停）'))
+  assert.ok(swiftSrc.includes('func buildPetContextMenu() -> NSMenu'))
+  assert.ok(swiftSrc.includes('owner.buildPetContextMenu()'))
+  assert.ok(swiftSrc.includes('statusItem?.menu = buildMenu()'))
+  const swiftCompact = swiftSrc.slice(swiftSrc.indexOf('func buildPetContextMenu()'), swiftSrc.indexOf('func buildMenu()'))
+  assert.ok(swiftCompact.includes('m.autoenablesItems = false') && swiftCompact.includes('addQuickActionItems(to: m)') && swiftCompact.includes('退出猫猫光标'))
+  assert.equal(swiftCompact.includes('petCatalog') || swiftCompact.includes('toggleRate') || swiftCompact.includes('togglePointer') || swiftCompact.includes('selectSize'), false)
+  const swiftFull = swiftSrc.slice(swiftSrc.indexOf('func buildMenu()'), swiftSrc.indexOf('func refreshMenu()'))
+  assert.ok(swiftFull.includes('m.autoenablesItems = false') && swiftFull.includes('petCatalog') && swiftFull.includes('toggleRate') && swiftFull.includes('togglePointer') && swiftFull.includes('selectSize') && swiftFull.includes('addQuickActionItems(to: m)'))
   assert.equal(swiftSrc.includes('\u5de5\u4f5c\u6a21\u5f0f'), false)
   assert.match(swiftSrc, /enum CompanionMode: String\s*\{\s*case work/)
 
@@ -633,16 +674,36 @@ test('v1.6.0 On Duty / 营业模式 display label keeps underlying work keys, al
   assert.ok(cppSrc.includes('L"桌面萌宠 · 玩耍模式"'))
   assert.ok(cppSrc.includes('L"桌面萌宠 · 已暂停"'))
   assert.ok(cppSrc.includes('L"营业模式（联动 Agent）"'))
+  assert.ok(cppSrc.includes('L"快捷喂食（无口粮）"'))
+  assert.ok(cppSrc.includes('L"快捷护理（无日用品）"'))
+  assert.ok(cppSrc.includes('L"快捷喂食（已暂停）"'))
+  assert.ok(cppSrc.includes('L"快捷护理（已暂停）"'))
+  assert.ok(cppSrc.includes('MF_GRAYED | MF_DISABLED'))
+  assert.ok(cppSrc.includes('auto addQuickItems = [&]()'))
+  assert.ok(cppSrc.includes('if (mode != Mode::Paused && pet.foodCount > 0) emitQuickAction("quick_feed");'))
+  assert.ok(cppSrc.includes('if (mode != Mode::Paused && pet.careCount > 0) emitQuickAction("quick_care");'))
+  assert.ok(cppSrc.includes('void menu(bool compact = false)'))
+  assert.ok(cppSrc.includes('menu(true);'))
+  assert.ok(cppSrc.includes('self->menu(false);'))
+  const cppMenuStart = cppSrc.indexOf('void menu(bool compact = false)')
+  const cppCompactStart = cppSrc.indexOf('if (compact) {', cppMenuStart)
+  const cppElseStart = cppSrc.indexOf('} else {', cppCompactStart)
+  const cppTrackStart = cppSrc.indexOf('POINT p{};', cppElseStart)
+  const cppCompact = cppSrc.slice(cppCompactStart, cppElseStart)
+  const cppFull = cppSrc.slice(cppElseStart, cppTrackStart)
+  assert.ok(cppCompact.includes('addQuickItems();') && cppCompact.includes('L"退出猫猫光标"'))
+  assert.equal(cppCompact.includes('kPetCatalog') || cppCompact.includes('L"低占用模式"') || cppCompact.includes('L"始终保留系统指针"') || cppCompact.includes('L"小"'), false)
+  assert.ok(cppFull.includes('kPetCatalog') && cppFull.includes('L"低占用模式"') && cppFull.includes('L"始终保留系统指针"') && cppFull.includes('L"小"') && cppFull.includes('addQuickItems();'))
   assert.equal(cppSrc.includes('\u5de5\u4f5c\u6a21\u5f0f'), false)
   assert.ok(cppSrc.includes('enum class Mode { Work, Play, Paused };'))
   assert.ok(cppSrc.includes('if (s == "work")'))
 
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.6.0')
+  assert.equal(pkg.version, '1.7.0')
   const orcaManifest = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'orca-plugin.json'), 'utf8'))
   assert.equal(orcaManifest.manifestVersion, 2)
   assert.equal(orcaManifest.id, 'pet-cursor')
-  assert.equal(orcaManifest.version, '1.6.0')
+  assert.equal(orcaManifest.version, '1.7.0')
   assert.equal(orcaManifest.icon, 'Assets/orca-icon.png')
   assert.deepEqual(
     orcaManifest.capabilities.map((c) => c.kind),
@@ -654,20 +715,20 @@ test('v1.6.0 On Duty / 营业模式 display label keeps underlying work keys, al
   )
 
   const plist = fs.readFileSync(path.join(PACKAGE_ROOT, 'Info.plist'), 'utf8')
-  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.6\.0<\/string>/)
-  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>6<\/string>/)
+  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.7\.0<\/string>/)
+  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>7<\/string>/)
   const rc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'app.rc'), 'utf8')
-  assert.ok(rc.includes('FILEVERSION 1,6,0,0'))
-  assert.ok(rc.includes('PRODUCTVERSION 1,6,0,0'))
-  assert.ok(rc.includes('VALUE "FileVersion", "1.6.0"'))
-  assert.ok(rc.includes('VALUE "ProductVersion", "1.6.0"'))
+  assert.ok(rc.includes('FILEVERSION 1,7,0,0'))
+  assert.ok(rc.includes('PRODUCTVERSION 1,7,0,0'))
+  assert.ok(rc.includes('VALUE "FileVersion", "1.7.0"'))
+  assert.ok(rc.includes('VALUE "ProductVersion", "1.7.0"'))
 
   const hostSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'index.mjs'), 'utf8')
-  assert.equal(hostSrc.includes("'1.4.0'"), false)
-  assert.ok(hostSrc.includes("'1.6.0'"))
+  assert.equal(hostSrc.includes("'1.6.0'"), false)
+  assert.ok(hostSrc.includes("'1.7.0'"))
   const ncSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'native-companion.mjs'), 'utf8')
-  assert.equal(ncSrc.includes("version = '1.4.0'"), false)
-  assert.ok(ncSrc.includes("version = '1.6.0'"))
+  assert.equal(ncSrc.includes("version = '1.6.0'"), false)
+  assert.ok(ncSrc.includes("version = '1.7.0'"))
 
   // Verify Assets/orca-icon.png is a valid 256x256 PNG strictly < 64 KiB
   const iconBuf = fs.readFileSync(path.join(PACKAGE_ROOT, 'Assets', 'orca-icon.png'))
@@ -756,6 +817,10 @@ test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 10 coat
   assert.equal(stage.getEngine().getTestState().feedFx.itemId, 'driedFish')
   stage.applyAction({ name: 'feed', coat: 'wubai', itemId: 'cannedFood', staminaGain: 90 })
   assert.equal(stage.getEngine().getTestState().feedFx.itemId, 'cannedFood')
+  stage.applyAction({ name: 'care', coat: 'wubai', itemId: 'groomBrush', cleanlinessGain: 40, staminaGain: 0 })
+  assert.equal(stage.getEngine().getTestState().careFx.itemId, 'groomBrush')
+  stage.applyAction({ name: 'care', coat: 'wubai', itemId: 'bubbleBath', cleanlinessGain: 95, staminaGain: 15 })
+  assert.equal(stage.getEngine().getTestState().careFx.itemId, 'bubbleBath')
   await stage.applyConfig({ coat: 'orange', equipped: {} })
 
   // Work mode click-to-pet acknowledges waiting_approval alert

@@ -201,28 +201,51 @@ jobs:
           node -e '
             const pkgName = process.env.PACKAGE_NAME
             const pkgVersion = process.env.PKG_VERSION
-            const url = `https://registry.npmjs.org/${pkgName}/${pkgVersion}`
-            const maxAttempts = 36
-            const intervalMs = 10000
+            const metaUrl = `https://registry.npmjs.org/${pkgName}/${pkgVersion}`
+            const tarballUrl = `https://registry.npmjs.org/${pkgName}/-/${pkgName}-${pkgVersion}.tgz`
+            const maxAttempts = 60
+            const intervalMs = 15000
 
             async function sleep(ms) {
               return new Promise((resolve) => setTimeout(resolve, ms))
             }
 
+            async function checkTarballReady() {
+              const headRes = await fetch(tarballUrl, {
+                method: "HEAD",
+                signal: AbortSignal.timeout(15000),
+              })
+              if (headRes.status === 200) return { ok: true, status: 200, method: "HEAD" }
+              if (headRes.status === 405) {
+                const getRes = await fetch(tarballUrl, {
+                  method: "GET",
+                  signal: AbortSignal.timeout(15000),
+                })
+                await getRes.body?.cancel?.()
+                return { ok: getRes.status === 200, status: getRes.status, method: "GET" }
+              }
+              return { ok: false, status: headRes.status, method: "HEAD" }
+            }
+
             async function main() {
               for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 try {
-                  const res = await fetch(url, {
+                  const res = await fetch(metaUrl, {
                     headers: { Accept: "application/json" },
                     signal: AbortSignal.timeout(15000),
                   })
                   if (res.status === 200) {
                     const data = await res.json()
                     if (data && data.version === pkgVersion) {
-                      console.log(`[${attempt}/${maxAttempts}] Confirmed ${pkgName}@${pkgVersion} is live on registry.npmjs.org.`)
-                      return
+                      const tgz = await checkTarballReady()
+                      if (tgz.ok) {
+                        console.log(`[${attempt}/${maxAttempts}] Confirmed ${pkgName}@${pkgVersion} metadata and tarball (${tgz.method} HTTP ${tgz.status}) are live on registry.npmjs.org.`)
+                        return
+                      }
+                      console.log(`[${attempt}/${maxAttempts}] Metadata is HTTP 200 but tarball ${tarballUrl} returned HTTP ${tgz.status} (${tgz.method}); waiting...`)
+                    } else {
+                      console.log(`[${attempt}/${maxAttempts}] HTTP 200 but version is ${data?.version} (waiting for ${pkgVersion})...`)
                     }
-                    console.log(`[${attempt}/${maxAttempts}] HTTP 200 but version is ${data?.version} (waiting for ${pkgVersion})...`)
                   } else {
                     console.log(`[${attempt}/${maxAttempts}] HTTP ${res.status} from registry.npmjs.org...`)
                   }
@@ -233,7 +256,7 @@ jobs:
                   await sleep(intervalMs)
                 }
               }
-              console.error(`Timed out waiting for ${pkgName}@${pkgVersion} on registry.npmjs.org after ${maxAttempts} attempts.`)
+              console.error(`Timed out waiting for ${pkgName}@${pkgVersion} metadata and tarball on registry.npmjs.org after ${maxAttempts} attempts (${maxAttempts * intervalMs / 1000}s).`)
               process.exit(1)
             }
 

@@ -1,4 +1,4 @@
-import { applyEconomyAction, createEconomy, economySnapshot, isClientEconomyAction, isDevAction, isShopAction, resolveDevBackupPath, resolveSharedEconomyPath } from './economy.mjs'
+import { applyEconomyAction, computeCareState, computeSuppliesSummary, createEconomy, economySnapshot, isClientEconomyAction, isDevAction, isShopAction, resolveDevBackupPath, resolveSharedEconomyPath } from './economy.mjs'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -330,9 +330,18 @@ export function createCompanionBroker(options = {}) {
   let economy = economySnapshot(ledger, config.coat)
   let dirty = false
   let loadError = false
-  let flushTimer, wageTimer, lastTick
+  let flushTimer, wageTimer, lastTick, careAccSec = 0
   let stamina = 100
   const pending = new Map()
+
+  function companionConfigPayload() {
+    return {
+      ...config,
+      equipped: economy.current.equipped,
+      care: economy.current.care,
+      supplies: computeSuppliesSummary(economy.current.inventory),
+    }
+  }
 
   function hasDevBackup() {
     return persistEconomy ? fsImpl.existsSync(backupPath) : Boolean(memoryDevBackup)
@@ -432,7 +441,7 @@ export function createCompanionBroker(options = {}) {
     config = normalizeStoredConfig({ ...config, devMode: false, scope: localScope }, nativeSupported)
     persistCurrentConfig()
     publishEconomy()
-    companion?.sendConfig?.({ ...config, equipped: economy.current.equipped })
+    companion?.sendConfig?.(companionConfigPayload())
     onConfigChange?.({ ...config, scope: localScope }, { fromNative: false, sourceHostId: null })
     notifyAndBroadcast()
     return { ok: true }
@@ -455,12 +464,24 @@ export function createCompanionBroker(options = {}) {
       }
     } else if (!immediate) scheduleFlush()
     const before = ledger.pets[config.coat]
+    const beforeCare = computeCareState(before.care)
+    const beforeSupplies = computeSuppliesSummary(before.inventory)
     ledger = result.state
     const after = ledger.pets[config.coat]
-    if (immediate || before.coins !== after.coins) {
-      if (result.petAction) stamina = Math.min(100, stamina + result.petAction.staminaGain)
+    const afterCare = computeCareState(after.care)
+    const afterSupplies = computeSuppliesSummary(after.inventory)
+    const suppliesChanged = beforeSupplies.foodCount !== afterSupplies.foodCount
+      || beforeSupplies.careCount !== afterSupplies.careCount
+    const careVisualChanged = beforeCare.hungry !== afterCare.hungry
+      || beforeCare.dirty !== afterCare.dirty
+      || beforeCare.vibrant !== afterCare.vibrant
+    const careDisplayChanged = careVisualChanged
+      || Math.round(beforeCare.hunger) !== Math.round(afterCare.hunger)
+      || Math.round(beforeCare.cleanliness) !== Math.round(afterCare.cleanliness)
+    if (immediate || before.coins !== after.coins || careDisplayChanged || suppliesChanged) {
+      if (result.petAction?.staminaGain > 0) stamina = Math.min(100, stamina + result.petAction.staminaGain)
       publishEconomy()
-      if (SLOT_CHANGE.has(action.type)) companion?.sendConfig?.({ ...config, equipped: after.equipped })
+      if (SLOT_CHANGE.has(action.type) || careVisualChanged || suppliesChanged) companion?.sendConfig?.(companionConfigPayload())
       emitSnapshot()
       if (result.petAction) {
         const action = result.petAction
@@ -472,11 +493,24 @@ export function createCompanionBroker(options = {}) {
     return { ok: true }
   }
 
-  function tick() {
+  function tick(forceCare = false) {
     const t = now()
     const dt = (t - lastTick) / 1000
     lastTick = t
-    if (role === 'leader' && config.mode === 'work' && dt > 0) transact({ type: 'work_tick', dt })
+    if (role !== 'leader') return
+    if (dt > 0) {
+      if (config.mode === 'work') transact({ type: 'work_tick', dt })
+      careAccSec += dt
+      if (forceCare || careAccSec >= 60 || dt > 120) {
+        const careDt = careAccSec
+        careAccSec = 0
+        if (careDt > 0) transact({ type: 'care_tick', dt: careDt })
+      }
+    } else if (forceCare && careAccSec > 0) {
+      const careDt = careAccSec
+      careAccSec = 0
+      transact({ type: 'care_tick', dt: careDt })
+    }
   }
 
   function startLedger() {
@@ -486,11 +520,22 @@ export function createCompanionBroker(options = {}) {
       if (raw?.version !== 1 || !raw.pets || typeof raw.pets !== 'object' || Array.isArray(raw.pets)) {
         loadError = true
         onError?.(new Error('Unreadable or unsupported pet economy ledger'))
-      } else ledger = createEconomy(raw, now())
+      } else {
+        const t = now()
+        ledger = createEconomy(raw, t)
+        if (t > ledger.pets[config.coat].care.updatedAt) {
+          const catchup = applyEconomyAction(ledger, { type: 'care_tick' }, config, t)
+          if (catchup.ok) {
+            ledger = catchup.state
+            scheduleFlush()
+          }
+        }
+      }
     }
     if (config.devMode) ensureDevBackup()
     economy = economySnapshot(ledger, config.coat, { hasDevBackup: hasDevBackup() })
     lastTick = now()
+    careAccSec = 0
     wageTimer = setInterval(tick, 1000)
     wageTimer.unref?.()
   }
@@ -669,6 +714,12 @@ export function createCompanionBroker(options = {}) {
         if (disposed || role !== 'leader') return
         performLeaderAck(seq)
       },
+      onQuickAction: (actionName) => {
+        if (disposed || role !== 'leader') return
+        if (actionName === 'quick_feed' || actionName === 'quick_care') {
+          transact({ type: actionName, coat: config.coat })
+        }
+      },
       onAliveChange: () => {
         if (disposed || role !== 'leader') return
         notifyAndBroadcast()
@@ -678,7 +729,7 @@ export function createCompanionBroker(options = {}) {
         if (previousMode === 'play' && config.mode === 'play') {
           config = normalizeStoredConfig({ ...config, mode: 'work', scope: localScope }, nativeSupported)
           persistCurrentConfig()
-          companion?.sendConfig?.({ ...config, equipped: economy.current.equipped })
+          companion?.sendConfig?.(companionConfigPayload())
           onConfigChange?.({ ...config, scope: localScope }, { fromNative: true, reason: 'unexpected_exit' })
           notifyAndBroadcast()
         }
@@ -702,7 +753,7 @@ export function createCompanionBroker(options = {}) {
         comp.start()
       }
       if (!fromNative && (includeConfig || !wasAlive)) {
-        comp.sendConfig({ ...config, equipped: economy.current.equipped })
+        comp.sendConfig(companionConfigPayload())
       }
       comp.sendAgent(aggregator.getSnapshot())
     } else if (companion?.alive) {
@@ -723,8 +774,22 @@ export function createCompanionBroker(options = {}) {
     const switched = config.coat !== nextConfig.coat
     const modeChanged = config.mode !== nextConfig.mode
     const enteringDev = !config.devMode && nextConfig.devMode
-    if (switched || modeChanged) tick()
+    if (switched || modeChanged) tick(true)
     config = nextConfig
+    if (switched && !loadError && ledger.pets[config.coat]?.care) {
+      // Newly activated pet stays frozen at its stored vitals while resting.
+      ledger = {
+        ...ledger,
+        pets: {
+          ...ledger.pets,
+          [config.coat]: {
+            ...ledger.pets[config.coat],
+            care: { ...ledger.pets[config.coat].care, updatedAt: now() },
+          },
+        },
+      }
+      scheduleFlush()
+    }
     if (enteringDev) ensureDevBackup()
     if (switched || modeChanged) {
       stamina = 100
@@ -871,7 +936,9 @@ export function createCompanionBroker(options = {}) {
     }
     if (type === 'economy_action' && entry.hostId && typeof msg.requestId === 'string') {
       const { action, requestId } = msg
-      const result = action?.type === 'work_tick' ? { ok: false, error: 'invalid_action' } : transact(action)
+      const result = (action?.type === 'work_tick' || action?.type === 'care_tick')
+        ? { ok: false, error: 'invalid_action' }
+        : transact(action)
       writeJsonLine(entry.socket, { type: 'economy_result', requestId, result })
       return
     }
@@ -1268,7 +1335,7 @@ export function createCompanionBroker(options = {}) {
 
   async function dispose() {
     if (disposed) return
-    if (role === 'leader') tick()
+    if (role === 'leader') tick(true)
     disposed = true
     clearInterval(wageTimer)
     flush()

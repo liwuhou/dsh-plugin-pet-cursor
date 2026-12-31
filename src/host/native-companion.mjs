@@ -79,7 +79,7 @@ function isExecutable(filePath, fsImpl) {
 export function ensureExecutableBinary(binaryPath, options = {}) {
   const {
     dshHome,
-    version = '1.6.0',
+    version = '1.7.0',
     platform = os.platform(),
     fsImpl = fs,
   } = options
@@ -156,7 +156,7 @@ export function createNativeCompanion(options = {}) {
   const {
     packageRoot,
     dshHome,
-    version = '1.6.0',
+    version = '1.7.0',
     platform = os.platform(),
     arch = os.arch(),
     release = os.release(),
@@ -172,6 +172,7 @@ export function createNativeCompanion(options = {}) {
     onReady,
     onConfigChanged,
     onAckAlert,
+    onQuickAction,
     onStats,
     onAliveChange,
     onUnexpectedExit,
@@ -240,6 +241,11 @@ export function createNativeCompanion(options = {}) {
         break
       case 'ack_alert':
         onAckAlert?.(msg.seq)
+        break
+      case 'quick_action':
+        if (msg.action === 'quick_feed' || msg.action === 'quick_care') {
+          onQuickAction?.(msg.action)
+        }
         break
       case 'stats':
         onStats?.(msg)
@@ -477,6 +483,21 @@ export function createNativeCompanion(options = {}) {
         mode: cfg.mode,
         coat: cfg.coat,
         ...(cfg.equipped ? { equipped: { ...cfg.equipped } } : {}),
+        ...(cfg.care ? {
+          care: {
+            hunger: cfg.care.hunger,
+            cleanliness: cfg.care.cleanliness,
+            vibrant: Boolean(cfg.care.vibrant),
+            hungry: Boolean(cfg.care.hungry),
+            dirty: Boolean(cfg.care.dirty),
+          },
+        } : {}),
+        ...(cfg.supplies ? {
+          supplies: {
+            foodCount: Number.isSafeInteger(cfg.supplies.foodCount) && cfg.supplies.foodCount > 0 ? cfg.supplies.foodCount : 0,
+            careCount: Number.isSafeInteger(cfg.supplies.careCount) && cfg.supplies.careCount > 0 ? cfg.supplies.careCount : 0,
+          },
+        } : {}),
         scale: cfg.scale,
         lowPower: Boolean(cfg.lowPower),
         keepPointer: Boolean(cfg.keepPointer),
@@ -486,7 +507,7 @@ export function createNativeCompanion(options = {}) {
       return writeLine(child, { type: 'config', ...lastConfig })
     },
     sendAction(action) {
-      if (!child || action?.name !== 'feed') return false
+      if (!child || (action?.name !== 'feed' && action?.name !== 'care')) return false
       return writeLine(child, { ...action, type: 'action' })
     },
     sendAgent(agentState) {

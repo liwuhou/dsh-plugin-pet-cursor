@@ -80,6 +80,10 @@ test('publish-npm.yml satisfies OIDC trusted publishing, security, and npmmirror
   assert.match(yaml, /--provenance/)
   assert.match(yaml, /--dry-run/)
   assert.match(yaml, /registry\.npmjs\.org/)
+  assert.match(yaml, /maxAttempts = 60/)
+  assert.match(yaml, /intervalMs = 15000/)
+  assert.match(yaml, /\/\-\/\$\{pkgName\}-\$\{pkgVersion\}\.tgz/)
+  assert.match(yaml, /checkTarballReady/)
 
   // npmmirror sync requirements
   assert.match(yaml, /registry-direct\.npmmirror\.com/)

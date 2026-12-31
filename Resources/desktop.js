@@ -54,6 +54,7 @@
             ? PlayPacerRef.create(Object.assign({}, opts.playPacerOptions || {}, staminaPool ? {staminaPool} : {}))
             : null;
         const GAZE_PROTECTED = new Set(['sleep', 'lieDown', 'bellyPant', 'spinFall', 'dangling']);
+        const CARE_HINT_PROTECTED = new Set(['sleep', 'lieDown', 'wake', 'spinFall', 'dangling', 'bellyPant', 'purr360', 'meow']);
         const rawShake = CatControllerRef && CatControllerRef.Shake ? new CatControllerRef.Shake() : null;
         let rawOrbit = [];
         let rawPointer = {x: 0, y: 0, valid: false};
@@ -271,6 +272,8 @@
             if (changed) {
                 equipped = {};
                 feedFx = null;
+                careFx = null;
+                careState = {hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false};
                 lastStamina = -1;
             }
             coat = nextCoat;
@@ -303,7 +306,8 @@
             return true;
         }
 
-        let equipped = {}, feedFx = null, lastStamina = -1, nextStats = 0;
+        let equipped = {}, feedFx = null, careFx = null, careHintPhase = 0, lastStamina = -1, nextStats = 0;
+        let careState = {hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false};
         let initializedBehavior = false;
         applyCoat(coat);
 
@@ -576,11 +580,49 @@
             return true;
         }
 
+        function care(action) {
+            if (!action || mode === 'paused' || (action.coat && action.coat !== coat)) return false;
+            const durations = { groomBrush: 3.2, bubbleBath: 3.6 };
+            const staminaCaps = { groomBrush: 0, bubbleBath: 15 };
+            const duration = durations[action.itemId];
+            if (!duration) return false;
+            const bath = action.itemId === 'bubbleBath';
+            const gain = staminaCaps[action.itemId];
+            if (gain > 0) staminaPool?.feed(Math.min(gain, action.staminaGain ?? gain));
+            careFx = {itemId: action.itemId, progress: 0, duration};
+            if (!draggingCat && cat) {
+                if (bath) {
+                    const waking = mode === 'play' ? playPacer?.wakeAfterSnack() : roam.wakeAfterSnack();
+                    restPawPendingFlop = false;
+                    if (waking || cat.state === 'bellyPant') cat.trigger('wake');
+                    else if (!held && (mode === 'play' || effectiveState === 'idle')) cat.trigger('purr360');
+                } else if (!held && cat.state !== 'bellyPant' && (mode === 'play' || effectiveState === 'idle')) {
+                    cat.trigger('sit');
+                }
+            }
+            nextStats = 0;
+            nextDraw = 0;
+            ensureLoop();
+            return true;
+        }
+
         function setConfig(cfg) {
             const c = cfg || {};
             if (c.coat != null) applyCoat(c.coat);
             if (c.equipped) equipped = {...c.equipped};
-            if (c.mode === 'paused') feedFx = null;
+            if (c.care && typeof c.care === 'object') {
+                careState = {
+                    hunger: Number.isFinite(c.care.hunger) ? c.care.hunger : 100,
+                    cleanliness: Number.isFinite(c.care.cleanliness) ? c.care.cleanliness : 100,
+                    vibrant: Boolean(c.care.vibrant),
+                    hungry: Boolean(c.care.hungry),
+                    dirty: Boolean(c.care.dirty),
+                };
+            }
+            if (c.mode === 'paused') {
+                feedFx = null;
+                careFx = null;
+            }
             if (typeof c.scale === 'number' && c.scale > 0) {
                 scale = c.scale;
                 if (cat) cat.setScale(scale);
@@ -956,6 +998,11 @@
                 feedFx.progress += totalDt / 3.2;
                 if (feedFx.progress >= 1) feedFx = null;
             }
+            if (careFx) {
+                careFx.progress += totalDt / (careFx.duration || 3.2);
+                if (careFx.progress >= 1) careFx = null;
+            }
+            careHintPhase = (careHintPhase + totalDt * 0.2) % 1;
             if (staminaPool && now >= nextStats) {
                 nextStats = now + 500;
                 const value = Math.round(staminaPool.stamina);
@@ -988,7 +1035,11 @@
                     eyes: {lookX: pose.eyes.lookX, lookY: pose.eyes.lookY},
                     head: {yaw: pose.head.yaw, pitch: pose.head.pitch}
                 };
-                CatRigRef.draw(ctx, pose, {accessories: equipped, feedFx, x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
+                const activeCareHint = (mode === 'work' && effectiveState === 'idle' && !feedFx && !careFx
+                    && !CARE_HINT_PROTECTED.has(p.state) && (careState.hungry || careState.dirty))
+                    ? {hungry: careState.hungry, dirty: careState.dirty, phase: careHintPhase}
+                    : null;
+                CatRigRef.draw(ctx, pose, {accessories: equipped, feedFx, careFx, careHint: activeCareHint, x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
                 ctx.restore();
                 lastPoseState = p.state;
                 const visualY = p.y - (p.state === 'sleep' ? 14 : 26) * scale;
@@ -1191,6 +1242,8 @@
                 coat,
                 equipped: {...equipped},
                 feedFx: feedFx && {...feedFx},
+                careFx: careFx && {...careFx},
+                careState: {...careState},
                 rigCoat: CatRigRef.coat,
                 rigAnimal: CatRigRef.animal,
                 clipsAnimal: CatClipsRef.animal,
@@ -1233,6 +1286,7 @@
             stopCat,
             setConfig,
             feed,
+            care,
             setAgentState,
             beginCatDrag,
             moveCatDrag,
@@ -1283,6 +1337,7 @@
             G.stopCat = engine.stopCat;
             G.setConfig = engine.setConfig;
             G.feedPet = engine.feed;
+            G.carePet = engine.care;
             G.setAgentState = engine.setAgentState;
             G.beginCatDrag = engine.beginCatDrag;
             G.moveCatDrag = engine.moveCatDrag;

@@ -75,6 +75,7 @@ test('real headless darwin companion: ready handshake, bidirectional NDJSON, cra
   const readyEvents = []
   const configChanged = []
   const ackAlerts = []
+  const quickActions = []
   const statsEvents = []
 
   const companion = createNativeCompanion({
@@ -87,6 +88,7 @@ test('real headless darwin companion: ready handshake, bidirectional NDJSON, cra
     onReady: (msg) => readyEvents.push(msg),
     onConfigChanged: (msg) => configChanged.push(msg),
     onAckAlert: (seq) => ackAlerts.push(seq),
+    onQuickAction: (act) => quickActions.push(act),
     onStats: (msg) => statsEvents.push(msg),
   })
 
@@ -138,6 +140,11 @@ test('real headless darwin companion: ready handshake, bidirectional NDJSON, cra
     assert.equal(companion.sendRaw({ type: '_test_pet' }), true)
     await waitFor(() => ackAlerts.length === 1)
     assert.equal(ackAlerts[0], 77)
+
+    assert.equal(companion.sendRaw({ type: '_test_quick_action', action: 'quick_feed' }), true)
+    assert.equal(companion.sendRaw({ type: '_test_quick_action', action: 'quick_care' }), true)
+    await waitFor(() => quickActions.length === 2)
+    assert.deepEqual(quickActions, ['quick_feed', 'quick_care'])
 
     assert.equal(companion.sendRaw({ type: '_test_stats', fps: 59.5, worstMs: 16.8 }), true)
     await waitFor(() => statsEvents.some(s => s.fps === 59.5))
@@ -294,7 +301,10 @@ test('B1: sendConfig includes soundBubble boolean in NDJSON (default true, expli
       lowPower: false,
       keepPointer: false,
       soundBubble: false,
+      care: { hunger: 25, cleanliness: 80, vibrant: false, hungry: true, dirty: false },
+      supplies: { foodCount: 3, careCount: -2 },
     }), true)
+    assert.equal(companion.sendAction({ name: 'care', coat: 'black', itemId: 'groomBrush', cleanlinessGain: 40, staminaGain: 0 }), true)
     assert.equal(companion.sendConfig({
       mode: 'work',
       coat: 'black',
@@ -302,11 +312,16 @@ test('B1: sendConfig includes soundBubble boolean in NDJSON (default true, expli
       lowPower: false,
       keepPointer: false,
     }), true)
-    await waitFor(() => written.length >= 2)
+    await waitFor(() => written.length >= 3)
     assert.equal(written[0].type, 'config')
     assert.equal(written[0].soundBubble, false)
-    assert.equal(written[1].type, 'config')
-    assert.equal(written[1].soundBubble, true)
+    assert.deepEqual(written[0].care, { hunger: 25, cleanliness: 80, vibrant: false, hungry: true, dirty: false })
+    assert.deepEqual(written[0].supplies, { foodCount: 3, careCount: 0 })
+    assert.equal(written[1].type, 'action')
+    assert.equal(written[1].name, 'care')
+    assert.equal(written[1].itemId, 'groomBrush')
+    assert.equal(written[2].type, 'config')
+    assert.equal(written[2].soundBubble, true)
   } finally {
     if (activeProc && activeProc.exitCode === null) {
       activeProc.exitCode = 0

@@ -133,7 +133,12 @@
       var locked = busy || !wallet || config.mode === 'paused'
       var devMode = Boolean(config.devMode)
       var catalog = economy ? economy.catalog : []
-      var snacks = catalog.filter(function (item) { return item.staminaGain })
+      var accessories = catalog.filter(function (item) { return Boolean(item.slot) })
+      var careItems = catalog.filter(function (item) { return Boolean(item.cleanlinessGain) })
+      var snacks = catalog.filter(function (item) { return !item.slot && !item.cleanlinessGain && (item.hungerGain || item.staminaGain) })
+      var care = (wallet && wallet.care) || { hunger: 100, cleanliness: 100, vibrant: true, hungry: false, dirty: false }
+      var hungerPct = Math.round(care.hunger)
+      var cleanPct = Math.round(care.cleanliness)
       var stamina = config.scope === 'window' ? snap.windowStamina : snap.stamina
       if (stamina == null) stamina = 100
       function onVersionClick() {
@@ -175,25 +180,45 @@
             button(t('devAddCoins'), act('dev_add_coins', null, undefined, { amount: 500 }), busy || !wallet, false, 'dev-coins', 'pet-cursor-dev-add-coins'),
             button(t('devUnlockAll'), act('dev_unlock_all'), busy || !wallet, false, 'dev-unlock', 'pet-cursor-dev-unlock-all'),
             button(t('devAddFood'), act('dev_add_food'), busy || !wallet, false, 'dev-food', 'pet-cursor-dev-add-food'),
-            button(t('devResetPet'), act('dev_reset_pet'), busy || !wallet, false, 'dev-reset', 'pet-cursor-dev-reset-pet')),
+            button(t('devResetPet'), act('dev_reset_pet'), busy || !wallet, false, 'dev-reset', 'pet-cursor-dev-reset-pet'),
+            button(t('devLowCare'), act('dev_simulate_low_care'), busy || !wallet, false, 'dev-low-care', 'pet-cursor-dev-low-care'),
+            button(t('devRefillCare'), act('dev_refill_care'), busy || !wallet, false, 'dev-refill-care', 'pet-cursor-dev-refill-care')),
           showExit
             ? h('div', { className: 'dsh-pet-cursor-group' },
                 button(t('devExitRestore'), act('dev_exit_restore'), busy, false, 'dev-restore', 'pet-cursor-dev-exit-restore'),
                 button(t('devExitKeep'), act('dev_exit_keep'), busy, false, 'dev-keep', 'pet-cursor-dev-exit-keep'))
             : null)
       }
-      function row(item, feed) {
+      function row(item, mode) {
+        var useMode = mode === 'feed' || mode === 'care'
         var owned = wallet.ownedAccessories.includes(item.id)
-        var stock = wallet.inventory[item.id]
+        var stock = wallet.inventory[item.id] || 0
         var need = item.price - wallet.coins
-        var detail = item.slot ? t(item.slot) : t('stock') + ' ' + stock + ' · +' + item.staminaGain + ' ' + t('stamina')
+        var detail
+        if (item.slot) {
+          detail = t(item.slot)
+        } else if (item.cleanlinessGain) {
+          detail = t('stock') + ' ' + stock + ' · +' + item.cleanlinessGain + ' ' + t('cleanliness')
+            + (item.staminaGain ? ' · +' + item.staminaGain + ' ' + t('stamina') : '')
+        } else {
+          detail = t('stock') + ' ' + stock + ' · +' + (item.staminaGain || 0) + ' ' + t('stamina')
+            + (item.hungerGain ? ' · +' + item.hungerGain + ' ' + t('hunger') : '')
+        }
+        if (useMode && !stock) detail += ' · ' + t('noStockHint')
         var price = item.price + t('coins')
-        var label = feed ? t('feed') : (owned ? t('owned') : (need > 0 ? price : t('buy') + ' ' + price))
-        if (!feed && !owned && need > 0) detail += ' · ' + t('low') + ' ' + need
+        var label = mode === 'feed' ? t('feed') : (mode === 'care' ? t('care') : (owned ? t('owned') : (need > 0 ? price : t('buy') + ' ' + price)))
+        if (!useMode && !owned && need > 0) detail += ' · ' + t('low') + ' ' + need
+        var actionType = mode === 'feed' ? 'feed_pet' : (mode === 'care' ? 'use_care' : (item.slot ? 'buy_accessory' : (item.cleanlinessGain ? 'buy_care' : 'buy_food')))
         return h('div', { key: item.id, className: 'dsh-pet-cursor-row' },
           h('span', null, name(item), h('small', null, detail)),
-          button(label, act(feed ? 'feed_pet' : (item.slot ? 'buy_accessory' : 'buy_food'), item),
-            locked || (feed ? !stock : owned || need > 0)))
+          button(label, act(actionType, item),
+            locked || (useMode ? !stock : owned || need > 0), false, item.id + '-' + (mode || 'shop'),
+            'pet-cursor-' + actionType + '-' + item.id))
+      }
+      function vitalBar(label, value, testId) {
+        return h('div', { className: 'dsh-pet-cursor-vital', 'data-testid': testId },
+          h('div', { className: 'dsh-pet-cursor-vital-head' }, h('span', null, label), h('span', null, value + '%')),
+          h('progress', { 'aria-label': label, value: value, max: 100 }))
       }
       function slotGroup(slot) {
         var items = catalog.filter(function (i) { return i.slot === slot && wallet.ownedAccessories.includes(i.id) })
@@ -259,8 +284,14 @@
           h('strong', { className: 'dsh-pet-cursor-balance', 'aria-live': 'polite' },
             wallet ? wallet.coins + t('coins') : '…',
             delta && h('span', { key: delta.at, className: 'dsh-pet-cursor-delta' }, (delta.value > 0 ? '+' : '') + delta.value)),
-          h('span', null, t('stamina') + ' ' + stamina + '%'),
-          h('progress', { 'aria-label': t('stamina'), value: stamina, max: 100 }),
+          h('div', { className: 'dsh-pet-cursor-badges' },
+            wallet && care.vibrant && h('span', { className: 'dsh-pet-cursor-care-badge is-vibrant', 'data-testid': 'pet-cursor-badge-vibrant' }, t('vibrantBadge')),
+            wallet && care.hungry && h('span', { className: 'dsh-pet-cursor-care-badge is-warn', 'data-testid': 'pet-cursor-badge-hungry' }, t('hungryBadge')),
+            wallet && care.dirty && h('span', { className: 'dsh-pet-cursor-care-badge is-warn', 'data-testid': 'pet-cursor-badge-dirty' }, t('dirtyBadge'))),
+          h('div', { className: 'dsh-pet-cursor-vitals' },
+            vitalBar(t('stamina'), stamina, 'pet-cursor-vital-stamina'),
+            vitalBar(t('hunger'), hungerPct, 'pet-cursor-vital-hunger'),
+            vitalBar(t('cleanliness'), cleanPct, 'pet-cursor-vital-cleanliness')),
           outfit.length > 0 && h('small', null, outfit.join(' · '))),
         h('div', { className: 'dsh-pet-cursor-tabs' },
           ['interact', 'shop', 'dress', 'settings'].map(function (id) {
@@ -292,10 +323,18 @@
             }),
             onSelect: function (coat) { onPatch({ coat: coat }) },
           }),
-          snacks.map(function (item) { return row(item, true) })),
+          snacks.length > 0 && h('div', { className: 'dsh-pet-cursor-shop-heading' }, t('foodBag')),
+          snacks.map(function (item) { return row(item, 'feed') }),
+          careItems.length > 0 && h('div', { className: 'dsh-pet-cursor-shop-heading' }, t('careBag')),
+          careItems.map(function (item) { return row(item, 'care') })),
         tab === 'shop' && h('div', { className: 'dsh-pet-cursor-body' },
           devTools(false),
-          catalog.map(function (item) { return row(item, false) })),
+          accessories.length > 0 && h('div', { className: 'dsh-pet-cursor-shop-heading' }, t('shopOutfits')),
+          accessories.map(function (item) { return row(item, null) }),
+          snacks.length > 0 && h('div', { className: 'dsh-pet-cursor-shop-heading' }, t('shopFood')),
+          snacks.map(function (item) { return row(item, null) }),
+          careItems.length > 0 && h('div', { className: 'dsh-pet-cursor-shop-heading' }, t('shopCare')),
+          careItems.map(function (item) { return row(item, null) })),
         tab === 'dress' && wallet && h('div', { className: 'dsh-pet-cursor-body' },
           devTools(false),
           ['head', 'eyes', 'neck'].map(slotGroup),
@@ -365,7 +404,7 @@
             'data-testid': 'pet-cursor-version',
             disabled: busy,
             onClick: onVersionClick,
-          }, 'v1.6.0'))
+          }, 'v1.7.0'))
 
       )
     }
