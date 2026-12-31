@@ -239,6 +239,8 @@ export function createAgentTracker(ctx, options = {}) {
     const entry = ensureSession(sessions, sessionKeyFromAgent(payload.agent))
     const frame = payload.frame
     if (!frame) return
+    if (frame.type === 'start') entry.streamUsage = null
+    if (frame.chunk?.type === 'usage') entry.streamUsage = frame.chunk.usage ?? frame.chunk
 
     if (frame.type === 'start') {
       if (entry.streamingTimer !== null) {
@@ -314,6 +316,21 @@ export function createAgentTracker(ctx, options = {}) {
     const data = event.data
 
     switch (event.type) {
+      case 'assistant/message': {
+        const turn = data?.turn ?? event.turn ?? entry.turn
+        const step = data?.step ?? event.step ?? event.seq
+        const chunk = Array.isArray(data?.stream) ? data.stream.findLast(c => c?.type === 'usage') : null
+        const usage = data?.usage ?? chunk?.usage ?? chunk ?? entry.streamUsage
+        entry.streamUsage = null
+        const id = session?.id ?? event.sessionId
+        if (!id || turn == null || step == null || !usage) break
+        const { inputTokens, outputTokens, reasoningTokens, cacheWriteTokens, cacheReadTokens } = usage
+        options.onUsage?.({
+          type: 'earn_dsh_usage', key: `dsh:${id}:${turn}:${step}`,
+          usage: { inputTokens, outputTokens, reasoningTokens, cacheWriteTokens, cacheReadTokens },
+        })
+        break
+      }
       case 'approval/asked': {
         const id = String(data?.id ?? data?.callId ?? `approval-${nextApprovalId++}`)
         const isNew = !entry.approvals.has(id)
@@ -350,6 +367,8 @@ export function createAgentTracker(ctx, options = {}) {
         break
       }
       case 'turn/start': {
+        entry.turn = data?.turn
+        entry.streamUsage = null
         clearCompletedTimer()
         completedActive = false
         if (entry.streamingTimer !== null) {

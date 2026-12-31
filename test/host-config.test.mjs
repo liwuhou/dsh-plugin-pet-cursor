@@ -109,6 +109,7 @@ test('config persistence, corrupted JSON normalization, and macOS < 14 window fa
       lowPower: false,
       keepPointer: false,
       soundBubble: true,
+      devMode: false,
     })
 
     const patchRes = await ctx1.routes.get('/api/pet-cursor/config').fetch(

@@ -992,3 +992,59 @@ test('play-mode real-time laser look-at shifts eyes and subtle head turn toward 
     gEngine.stopCat()
   }
 })
+
+test('stage equips three slots, restores stamina once and wakes a resting Wubai with freeze-dried and canned food', () => {
+  const sandbox = loadStageSandbox()
+  let render
+  const realDraw = sandbox.CatRig.draw
+  sandbox.CatRig.draw = (_ctx, _pose, options) => { render = options }
+  const engine = sandbox.CatStageEngine.create({
+    canvas: createFakeCanvas(), ballCanvas: createFakeCanvas(),
+    getViewport: () => ({ width: 1280, height: 800 }), now: () => 0,
+  })
+  const equipped = { head: 'santaHat', eyes: 'sunglasses', neck: 'scarf' }
+  try {
+    engine.setConfig({ mode: 'play', coat: 'wubai', scale: 0.78, equipped })
+    for (let i = 0; i < 600 && !engine.playPacer.resting; i++) {
+      engine.input(Math.floor(i / 20) % 2 ? 100 : 1180, 400, 'wubai', 0.78)
+      engine.stepTestFrame(50)
+    }
+    assert.equal(engine.getTestState().poseState, 'bellyPant')
+    assert.deepEqual({ ...render.accessories }, equipped)
+    const before = engine.getTestState().stamina
+    assert.equal(engine.feed({ coat: 'orange', itemId: 'driedFish' }), false)
+    assert.equal(engine.feed({ coat: 'wubai', itemId: 'driedFish' }), true)
+    assert.equal(engine.getTestState().stamina, before + 35)
+    assert.equal(engine.playPacer.resting, true)
+    assert.equal(engine.feed({ itemId: 'freezeDried', staminaGain: 75 }), true)
+    assert.equal(engine.getTestState().stamina, 100)
+    assert.equal(engine.playPacer.state, 'waking')
+    engine.stepTestFrame(100)
+    assert.equal(render.feedFx.itemId, 'freezeDried')
+    for (let i = 0; i < 32; i++) engine.stepTestFrame(100)
+    assert.equal(render.feedFx, null)
+
+    // Exhaust again and verify gourmet cannedFood (+90 stamina, wakes resting Wubai, luxury FX renders)
+    for (let i = 0; i < 600 && !engine.playPacer.resting; i++) {
+      engine.input(Math.floor(i / 20) % 2 ? 100 : 1180, 400, 'wubai', 0.78)
+      engine.stepTestFrame(50)
+    }
+    assert.equal(engine.playPacer.resting, true)
+    const beforeCan = engine.getTestState().stamina
+    assert.equal(engine.feed({ coat: 'wubai', itemId: 'cannedFood', staminaGain: 90 }), true)
+    assert.equal(engine.getTestState().stamina, Math.min(100, beforeCan + 90))
+    assert.equal(engine.playPacer.state, 'waking')
+    engine.stepTestFrame(100)
+    assert.equal(render.feedFx.itemId, 'cannedFood')
+    let paints = 0
+    const fakeCtx = new Proxy({ globalAlpha: 1, fill() { paints++ }, stroke() { paints++ } }, {
+      get(obj, key) { return obj[key] ?? (() => ({ addColorStop() {}, a: 1 })) },
+    })
+    sandbox.CatRig.coat = 'wubai'
+    const basePose = sandbox.CatClips.clips.sit.pose(0, 0)
+    const drawn = realDraw(fakeCtx, basePose, { coat: 'wubai', feedFx: { itemId: 'cannedFood', progress: 0.4 } })
+    assert.ok(drawn && paints > 10)
+    engine.setConfig({ coat: 'orange' })
+    assert.deepEqual({ ...engine.getTestState().equipped }, {})
+  } finally { engine.stopCat() }
+})

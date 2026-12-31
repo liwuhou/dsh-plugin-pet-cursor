@@ -1,10 +1,13 @@
+import { applyEconomyAction, createEconomy, economySnapshot, isClientEconomyAction, isDevAction, isShopAction, resolveDevBackupPath, resolveSharedEconomyPath } from './economy.mjs'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  readJsonFile, writeJsonAtomic,
   DEFAULT_CONFIG,
+  isEnvDevMode,
   normalizeStoredConfig,
   pickSyncedConfig,
   saveSharedConfig,
@@ -22,6 +25,7 @@ export const DEFAULT_FAILOVER_MIN_MS = 120
 export const DEFAULT_FAILOVER_MAX_MS = 220
 export { DEFAULT_HEARTBEAT_TIMEOUT_MS }
 
+const SLOT_CHANGE = new Set(['equip_accessory', 'unequip_slot', 'unequip_all', 'dev_reset_pet'])
 const MAX_EADDRINUSE_RETRIES = 6
 
 function sanitizePipeSegment(value) {
@@ -196,7 +200,7 @@ function writeJsonLine(socket, payload) {
 function extractSyncedPatch(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const candidate = {}
-  for (const key of ['mode', 'coat', 'scale', 'lowPower', 'keepPointer', 'soundBubble']) {
+  for (const key of ['mode', 'coat', 'scale', 'lowPower', 'keepPointer', 'soundBubble', 'devMode']) {
     if (Object.hasOwn(raw, key)) candidate[key] = raw[key]
   }
   const checked = validateConfigPatch(candidate)
@@ -296,7 +300,10 @@ export function createCompanionBroker(options = {}) {
   const clientEntries = new Map() // socket -> { socket, hostId }
   const hostSockets = new Map() // hostId -> socket
 
-  let config = normalizeStoredConfig(options.initialConfig ?? DEFAULT_CONFIG, nativeSupported)
+  let config = normalizeStoredConfig(
+    isEnvDevMode(env) ? { ...(options.initialConfig ?? DEFAULT_CONFIG), devMode: true } : (options.initialConfig ?? DEFAULT_CONFIG),
+    nativeSupported
+  )
   let localScope = config.scope
   let localAgentState = normalizeAgentSnapshot(options.initialAgentState)
   let localActiveCount = Number.isFinite(options.initialActiveCount) ? Math.max(0, Math.floor(options.initialActiveCount)) : 0
@@ -310,6 +317,207 @@ export function createCompanionBroker(options = {}) {
 
   let companion = options.companion ?? null
   let companionOwned = Boolean(options.companion)
+
+  const economyPath = resolveSharedEconomyPath({
+    env, homeDir,
+    economyPath: options.economyPath ?? env.PET_CURSOR_ECONOMY_PATH
+      ?? (configPath ? path.join(path.dirname(configPath), 'economy.json') : undefined),
+  })
+  const backupPath = resolveDevBackupPath(economyPath)
+  let memoryDevBackup = null
+  const persistEconomy = options.persistEconomy ?? (persistConfig || Boolean(options.economyPath))
+  let ledger = createEconomy(null, now())
+  let economy = economySnapshot(ledger, config.coat)
+  let dirty = false
+  let loadError = false
+  let flushTimer, wageTimer, lastTick
+  let stamina = 100
+  const pending = new Map()
+
+  function hasDevBackup() {
+    return persistEconomy ? fsImpl.existsSync(backupPath) : Boolean(memoryDevBackup)
+  }
+
+  function ensureDevBackup() {
+    if (loadError) return
+    if (persistEconomy) {
+      if (fsImpl.existsSync(backupPath)) return
+      try {
+        writeJsonAtomic(backupPath, ledger, fsImpl)
+      } catch (error) {
+        onError?.(error)
+      }
+      return
+    }
+    if (!memoryDevBackup) memoryDevBackup = structuredClone(ledger)
+  }
+
+  function flush() {
+    clearTimeout(flushTimer)
+    flushTimer = null
+    if (!dirty) return
+    try {
+      writeJsonAtomic(economyPath, ledger, fsImpl)
+      dirty = false
+    } catch (error) {
+      onError?.(error)
+      if (!disposed) scheduleFlush()
+    }
+  }
+
+  function scheduleFlush() {
+    if (!persistEconomy) return
+    dirty = true
+    if (!flushTimer) {
+      flushTimer = setTimeout(flush, 2800)
+      flushTimer.unref?.()
+    }
+  }
+
+  function publishEconomy() {
+    economy = economySnapshot(ledger, config.coat, { hasDevBackup: hasDevBackup() })
+    const msg = { type: 'economy_snapshot', economy, stamina }
+    if (Buffer.byteLength(JSON.stringify(msg)) >= 16384) throw Error('Oversized economy snapshot')
+    broadcastToFollowers(msg)
+  }
+
+  function updateStamina(value) {
+    if (disposed || role !== 'leader' || !Number.isFinite(value)) return
+    const n = Math.round(Math.max(0, Math.min(100, value)))
+    if (n === stamina) return
+    stamina = n
+    publishEconomy()
+    emitSnapshot()
+  }
+
+  function exitDevMode(restore) {
+    if (!config.devMode) return { ok: false, error: 'dev_mode_disabled' }
+    if (restore) {
+      if (persistEconomy && fsImpl.existsSync(backupPath)) {
+        const raw = readJsonFile(backupPath, fsImpl)
+        if (raw?.version !== 1 || !raw.pets || typeof raw.pets !== 'object' || Array.isArray(raw.pets)) {
+          return { ok: false, error: 'restore_failed' }
+        }
+        const restored = createEconomy(raw, now())
+        try {
+          writeJsonAtomic(economyPath, restored, fsImpl)
+          clearTimeout(flushTimer)
+          flushTimer = null
+          dirty = false
+        } catch (error) {
+          onError?.(error)
+          return { ok: false, error: 'save_failed' }
+        }
+        ledger = restored
+        try { fsImpl.unlinkSync(backupPath) } catch {}
+      } else if (!persistEconomy && memoryDevBackup) {
+        ledger = createEconomy(memoryDevBackup, now())
+      }
+      memoryDevBackup = null
+    } else {
+      if (persistEconomy) {
+        try {
+          writeJsonAtomic(economyPath, ledger, fsImpl)
+          clearTimeout(flushTimer)
+          flushTimer = null
+          dirty = false
+        } catch (error) {
+          onError?.(error)
+          return { ok: false, error: 'save_failed' }
+        }
+        try { if (fsImpl.existsSync(backupPath)) fsImpl.unlinkSync(backupPath) } catch {}
+      }
+      memoryDevBackup = null
+    }
+    config = normalizeStoredConfig({ ...config, devMode: false, scope: localScope }, nativeSupported)
+    persistCurrentConfig()
+    publishEconomy()
+    companion?.sendConfig?.({ ...config, equipped: economy.current.equipped })
+    onConfigChange?.({ ...config, scope: localScope }, { fromNative: false, sourceHostId: null })
+    notifyAndBroadcast()
+    return { ok: true }
+  }
+
+  function transact(action) {
+    if (loadError) return { ok: false, error: 'load_failed' }
+    if (action?.type === 'dev_exit_restore') return exitDevMode(true)
+    if (action?.type === 'dev_exit_keep') return exitDevMode(false)
+    const result = applyEconomyAction(ledger, action, config, now())
+    if (!result.ok) return result
+    const immediate = isShopAction(action) || isDevAction(action)
+    if (immediate && persistEconomy) {
+      try {
+        writeJsonAtomic(economyPath, result.state, fsImpl)
+        dirty = false
+      } catch (error) {
+        onError?.(error)
+        return { ok: false, error: 'save_failed' }
+      }
+    } else if (!immediate) scheduleFlush()
+    const before = ledger.pets[config.coat]
+    ledger = result.state
+    const after = ledger.pets[config.coat]
+    if (immediate || before.coins !== after.coins) {
+      if (result.petAction) stamina = Math.min(100, stamina + result.petAction.staminaGain)
+      publishEconomy()
+      if (SLOT_CHANGE.has(action.type)) companion?.sendConfig?.({ ...config, equipped: after.equipped })
+      emitSnapshot()
+      if (result.petAction) {
+        const action = result.petAction
+        companion?.sendAction?.(action)
+        broadcastToFollowers({ type: 'pet_action', action })
+        options.onPetAction?.(action)
+      }
+    }
+    return { ok: true }
+  }
+
+  function tick() {
+    const t = now()
+    const dt = (t - lastTick) / 1000
+    lastTick = t
+    if (role === 'leader' && config.mode === 'work' && dt > 0) transact({ type: 'work_tick', dt })
+  }
+
+  function startLedger() {
+    if (persistEconomy && fsImpl.existsSync(economyPath)) {
+      const raw = readJsonFile(economyPath, fsImpl)
+      // Never overwrite unreadable or newer ledgers with a fresh balance.
+      if (raw?.version !== 1 || !raw.pets || typeof raw.pets !== 'object' || Array.isArray(raw.pets)) {
+        loadError = true
+        onError?.(new Error('Unreadable or unsupported pet economy ledger'))
+      } else ledger = createEconomy(raw, now())
+    }
+    if (config.devMode) ensureDevBackup()
+    economy = economySnapshot(ledger, config.coat, { hasDevBackup: hasDevBackup() })
+    lastTick = now()
+    wageTimer = setInterval(tick, 1000)
+    wageTimer.unref?.()
+  }
+
+  // Only the elected leader owns the clock, ledger and disk. Do not replay
+  // timed-out shop requests: a purchase may already have reached disk.
+  async function economyAction(input) {
+    if (role === 'connecting') await readyPromise
+    if (disposed || (!isClientEconomyAction(input) && !['earn_dsh_usage', 'earn_orca_tokens', 'earn_orca_activity'].includes(input?.type))) {
+      return { ok: false, error: 'invalid_action' }
+    }
+    const action = { ...input, coat: input.coat ?? config.coat }
+    if (action.type === 'earn_orca_tokens' && config.mode !== 'work') action.eligible = false
+    if (role === 'leader') return transact(action)
+    if (role !== 'follower' || !clientSocket) return { ok: false, error: 'offline' }
+    return new Promise(resolve => {
+      const requestId = randomBytes(12).toString('hex')
+      function done(result) {
+        clearTimeout(timer)
+        pending.delete(requestId)
+        resolve(result)
+      }
+      const timer = setTimeout(() => done({ ok: false, error: 'timeout' }), 4000)
+      pending.set(requestId, done)
+      if (!writeJsonLine(clientSocket, { type: 'economy_action', requestId, action })) done({ ok: false, error: 'offline' })
+    })
+  }
 
   function finishReady() {
     if (!readyResolved && resolveReady) {
@@ -372,6 +580,8 @@ export function createCompanionBroker(options = {}) {
         leaderHostId: hostId,
         leaderHostKind: hostKind,
         config: { ...config, scope: localScope },
+        economy,
+        stamina,
         agentState: aggregator.getSnapshot(),
         hosts: aggregator.getHosts().map((slot) => ({
           hostId: slot.hostId,
@@ -391,6 +601,8 @@ export function createCompanionBroker(options = {}) {
       leaderHostId,
       leaderHostKind,
       config: { ...config, scope: localScope },
+      economy,
+      stamina,
       agentState: remoteSnapshot.agentState,
       hosts: remoteSnapshot.hosts.map((slot) => ({ ...slot })),
       companionAlive: remoteSnapshot.companionAlive,
@@ -444,6 +656,9 @@ export function createCompanionBroker(options = {}) {
     if (companion) return companion
     if (!companionFactory) return null
     companion = companionFactory({
+      onStats: msg => {
+        if (!msg.coat || msg.coat === config.coat) updateStamina(msg.stamina)
+      },
       onConfigChanged: (msg) => {
         if (disposed || role !== 'leader') return
         const patch = extractSyncedPatch(msg)
@@ -463,7 +678,7 @@ export function createCompanionBroker(options = {}) {
         if (previousMode === 'play' && config.mode === 'play') {
           config = normalizeStoredConfig({ ...config, mode: 'work', scope: localScope }, nativeSupported)
           persistCurrentConfig()
-          companion?.sendConfig?.(config)
+          companion?.sendConfig?.({ ...config, equipped: economy.current.equipped })
           onConfigChange?.({ ...config, scope: localScope }, { fromNative: true, reason: 'unexpected_exit' })
           notifyAndBroadcast()
         }
@@ -487,7 +702,7 @@ export function createCompanionBroker(options = {}) {
         comp.start()
       }
       if (!fromNative && (includeConfig || !wasAlive)) {
-        comp.sendConfig(config)
+        comp.sendConfig({ ...config, equipped: economy.current.equipped })
       }
       comp.sendAgent(aggregator.getSnapshot())
     } else if (companion?.alive) {
@@ -505,7 +720,19 @@ export function createCompanionBroker(options = {}) {
       { ...config, ...syncedPatch, scope: localScope },
       nativeSupported
     )
+    const switched = config.coat !== nextConfig.coat
+    const modeChanged = config.mode !== nextConfig.mode
+    const enteringDev = !config.devMode && nextConfig.devMode
+    if (switched || modeChanged) tick()
     config = nextConfig
+    if (enteringDev) ensureDevBackup()
+    if (switched || modeChanged) {
+      stamina = 100
+      publishEconomy()
+      if (switched) fromNative = false
+    } else if (enteringDev) {
+      publishEconomy()
+    }
     persistCurrentConfig()
     if (hasScope && sourceHostId === null) {
       aggregator.upsertHost(hostId, {
@@ -603,6 +830,7 @@ export function createCompanionBroker(options = {}) {
       }
       entry.hostId = remoteId
       hostSockets.set(remoteId, entry.socket)
+      writeJsonLine(entry.socket, { type: 'economy_snapshot', economy, stamina })
       const remoteAgent = normalizeAgentSnapshot(msg.agentState)
       aggregator.upsertHost(remoteId, {
         hostKind: typeof msg.hostKind === 'string' && msg.hostKind ? msg.hostKind : 'unknown',
@@ -641,6 +869,12 @@ export function createCompanionBroker(options = {}) {
       notifyAndBroadcast()
       return
     }
+    if (type === 'economy_action' && entry.hostId && typeof msg.requestId === 'string') {
+      const { action, requestId } = msg
+      const result = action?.type === 'work_tick' ? { ok: false, error: 'invalid_action' } : transact(action)
+      writeJsonLine(entry.socket, { type: 'economy_result', requestId, result })
+      return
+    }
     if (type === 'config_patch') {
       const remoteId = entry.hostId ?? (typeof msg.hostId === 'string' ? msg.hostId : 'remote')
       const patch = msg.patch && typeof msg.patch === 'object' ? msg.patch : {}
@@ -668,6 +902,20 @@ export function createCompanionBroker(options = {}) {
 
   function handleFollowerMessage(msg) {
     if (disposed || role !== 'follower' || !msg || typeof msg !== 'object') return
+    if (msg.type === 'economy_result') {
+      pending.get(msg.requestId)?.(msg.result)
+      return
+    }
+    if (msg.type === 'economy_snapshot' && msg.economy?.current) {
+      economy = msg.economy
+      stamina = msg.stamina
+      if (economy.coat === config.coat) emitSnapshot()
+      return
+    }
+    if (msg.type === 'pet_action') {
+      options.onPetAction?.(msg.action)
+      return
+    }
     if (msg.type === 'state_snapshot') {
       leaderHostId = typeof msg.leaderHostId === 'string' ? msg.leaderHostId : leaderHostId
       leaderHostKind = typeof msg.leaderHostKind === 'string' ? msg.leaderHostKind : leaderHostKind
@@ -878,6 +1126,7 @@ export function createCompanionBroker(options = {}) {
           }
         }
         server = srv
+        startLedger()
         setRole('leader')
         registerLocalSlotAsLeader()
         startReaper()
@@ -919,6 +1168,7 @@ export function createCompanionBroker(options = {}) {
     if (started) return readyPromise
     started = true
     if (transport === 'memory') {
+      startLedger()
       setRole('leader')
       registerLocalSlotAsLeader()
       syncCompanion({ includeConfig: true })
@@ -1018,7 +1268,11 @@ export function createCompanionBroker(options = {}) {
 
   async function dispose() {
     if (disposed) return
+    if (role === 'leader') tick()
     disposed = true
+    clearInterval(wageTimer)
+    flush()
+    for (const done of pending.values()) done({ ok: false, error: 'offline' })
     clearHeartbeatTimer()
     clearReaperTimer()
     clearFailoverTimer()
@@ -1097,6 +1351,7 @@ export function createCompanionBroker(options = {}) {
     getAggregator: () => aggregator,
     setAgentState,
     updateConfig,
+    economyAction,
     ackAlert,
     dispose,
   }

@@ -330,6 +330,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
   var mode: CompanionMode = .work
   var coat = "black"
+  var equipped: [String: Any] = [:]
+  var pendingFeeds: [[String: Any]] = []
   var scale = 0.78
   var lowPower = false
   var alwaysKeep = false
@@ -455,6 +457,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     callJS(
       "setConfig",
       [
+        "equipped": equipped,
         "mode": mode.rawValue,
         "coat": coat,
         "scale": scale,
@@ -628,6 +631,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     switch type {
     case "config":
       applyConfigDict(obj, fromUser: false)
+    case "action":
+      guard obj["name"] as? String == "feed", mode != .paused,
+        let item = obj["itemId"] as? String,
+        item == "driedFish" || item == "freezeDried" || item == "cannedFood"
+      else { return }
+      if ready { callJS("feedPet", obj) }
+      else if pendingFeeds.count < 32 { pendingFeeds.append(obj) }
     case "agent":
       var payload: [String: Any] = [
         "state": obj["state"] as? String ?? "idle"
@@ -662,8 +672,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       mode = nextMode
     }
     if let nextCoat = obj["coat"] as? String, validCoats.contains(nextCoat) {
+      if nextCoat != coat { equipped = [:] }
       coat = nextCoat
     }
+    if let slots = obj["equipped"] as? [String: Any] { equipped = slots }
     if let nextScale = obj["scale"] as? Double, nextScale > 0 {
       scale = nextScale
     }
@@ -1056,6 +1068,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
           catJsY = jy
           recomputeCatScreenFromJS()
         }
+      case "stamina":
+        if let stamina = dict["stamina"] as? Double, dict["coat"] as? String == coat {
+          emitJSON(["type": "stats", "stamina": stamina, "coat": coat])
+        }
       case "ack_alert":
         lastAckSeq = dict["seq"]
         var out: [String: Any] = ["type": "ack_alert"]
@@ -1087,6 +1103,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       configureRate()
       if let frame = screen { syncViewportToJS(frame) }
       syncConfigToJS()
+      for action in pendingFeeds { callJS("feedPet", action) }
+      pendingFeeds.removeAll()
       if mode == .work {
         callJS("setAgentState", latestAgentPayload)
       }
@@ -1250,10 +1268,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       if !ok { failures.append(name) }
     }
     applyConfigDict(
-      ["mode": "work", "coat": "rabbit", "scale": 0.78, "soundBubble": false], fromUser: false)
+      ["mode": "work", "coat": "rabbit", "scale": 0.78, "soundBubble": false,
+       "equipped": ["head": "crown", "eyes": "sunglasses", "neck": "scarf"]], fromUser: false)
+    handleCommand(type: "action", obj: ["name": "feed", "itemId": "cannedFood", "staminaGain": 90])
     let script = """
       (() => {
         const mutedInit = __getTestState();
+        const equippedOk = mutedInit.equipped.head === 'crown' && mutedInit.equipped.eyes === 'sunglasses' && mutedInit.equipped.neck === 'scarf';
+        const feedOk = mutedInit.feedFx?.itemId === 'cannedFood' && mutedInit.stamina <= 100;
         const beforeMeow = mutedInit.meowCount;
         setAgentState({state:'waiting_approval', seq: 91});
         let sawMeow = false;
@@ -1353,10 +1375,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         const afterResizeCat = __stepTestFrame(16.67);
         const resizeClampOk = beforeResizeCat.catX > 1880 && afterResizeCat.catX >= 39.999 && afterResizeCat.catX <= 1880.001 && afterResizeCat.catY >= 59.999 && afterResizeCat.catY <= 1060.001 && afterResizeCat.effectiveState === 'thinking';
         setConfig({mode:'paused'});
-        return {soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, resizeClampOk, resizeDetail: {beforeX: Math.round(beforeResizeCat.catX), afterX: Math.round(afterResizeCat.catX), afterY: Math.round(afterResizeCat.catY), rawX: String(afterResizeCat.catX), rawY: String(afterResizeCat.catY), eff: afterResizeCat.effectiveState}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
+        return {equippedOk, feedOk: feedOk && !afterMute.feedFx, soundBubbleMutedOk, muteDetail: {soundBubble: mutedInit.soundBubble, meowDelta: afterMute.meowCount - beforeMeow, sawMeow, sawSit, sawPaw}, results, alertAcked: afterPet.alertAcked, dragPose: dragging.poseState, dropped: !afterDrop.draggingCat, playDrag: playDrag.held && playDrag.grabbed && playDrag.hasYarn && !playDrag.ballHidden, playFade: !playFade.held && !playFade.hasYarn && playFade.ballHidden, yuanbaoPlayOk: yuanbaoPlayOk && ybRunOnRestored, yuanbaoDetail: {ybRunOnLocked, ybRunOnRestored, ybRunFrames, ybSawRest, ybSawWake, ybPostWakeFrames, ybMaxPostWakeJump: Math.round(ybMaxPostWakeJump * 100) / 100, ybJumpBudget: Math.round(ybJumpBudget * 100) / 100}, resizeClampOk, resizeDetail: {beforeX: Math.round(beforeResizeCat.catX), afterX: Math.round(afterResizeCat.catX), afterY: Math.round(afterResizeCat.catY), rawX: String(afterResizeCat.catX), rawY: String(afterResizeCat.catY), eff: afterResizeCat.effectiveState}, pausedOk: pausedState.mode === 'paused' && !pausedState.loopActive && pausedState.targetFps === 0};
       })()
       """
     evalJSON(script) { out in
+      rec("equipped", out["equippedOk"] as? Bool == true)
+      rec("feed", out["feedOk"] as? Bool == true)
       rec(
         "soundBubble.muted",
         out["soundBubbleMutedOk"] as? Bool == true,

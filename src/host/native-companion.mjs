@@ -79,7 +79,7 @@ function isExecutable(filePath, fsImpl) {
 export function ensureExecutableBinary(binaryPath, options = {}) {
   const {
     dshHome,
-    version = '1.5.0',
+    version = '1.6.0',
     platform = os.platform(),
     fsImpl = fs,
   } = options
@@ -156,7 +156,7 @@ export function createNativeCompanion(options = {}) {
   const {
     packageRoot,
     dshHome,
-    version = '1.5.0',
+    version = '1.6.0',
     platform = os.platform(),
     arch = os.arch(),
     release = os.release(),
@@ -476,6 +476,7 @@ export function createNativeCompanion(options = {}) {
       lastConfig = {
         mode: cfg.mode,
         coat: cfg.coat,
+        ...(cfg.equipped ? { equipped: { ...cfg.equipped } } : {}),
         scale: cfg.scale,
         lowPower: Boolean(cfg.lowPower),
         keepPointer: Boolean(cfg.keepPointer),
@@ -483,6 +484,10 @@ export function createNativeCompanion(options = {}) {
       }
       if (!child) return false
       return writeLine(child, { type: 'config', ...lastConfig })
+    },
+    sendAction(action) {
+      if (!child || action?.name !== 'feed') return false
+      return writeLine(child, { ...action, type: 'action' })
     },
     sendAgent(agentState) {
       if (!agentState) return false

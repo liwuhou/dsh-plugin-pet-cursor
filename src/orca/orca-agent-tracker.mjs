@@ -416,12 +416,80 @@ export function createOrcaAgentTracker(orca, options = {}) {
     return reconcileInFlight
   }
 
+  let poll = null
+  let pollTimer = null
+  let generation = 0
+  let baselinePending = false
+  // A poll interval spanning two pets or modes cannot be fairly apportioned.
+  // Take a fresh baseline at that boundary, including when DSH made the change.
+  function resetUsageWindow() {
+    generation++
+    baselinePending = true
+    if (pollTimer && !poll) void pollUsage()
+  }
+
+  function pollUsage() {
+    if (disposed || !options.onEconomy) return Promise.resolve()
+    if (poll) return poll
+    const ticket = generation
+    const before = options.getConfig?.()
+    poll = (async () => {
+      try {
+        if (orca.host.has && !orca.host.has('agent.listSessions')) return
+        const result = await orca.host.call('agent.listSessions', { limit: 50 })
+        if (disposed || !Array.isArray(result?.sessions)) return
+        const sessions = result.sessions.slice(0, 50).map(({ sessionId, totalTokens, workspaceId }) =>
+          ({ sessionId, totalTokens, workspaceId }))
+        const current = options.getConfig?.()
+        const eligible = !baselinePending && ticket === generation
+          && (!before || (before.coat === current?.coat && before.mode === 'work'))
+        const settlement = await options.onEconomy({ type: 'earn_orca_tokens', sessions, eligible })
+        if (ticket === generation && settlement?.ok !== false) baselinePending = false
+      } catch {
+        // Older hosts and denied history access still report tool activity.
+      }
+    })().finally(() => {
+      poll = null
+      if (ticket !== generation && !disposed) void pollUsage()
+    })
+    return poll
+  }
+
+  function startUsage() {
+    if (disposed || pollTimer || !options.onEconomy) return
+    pollTimer = setInterval(pollUsage, 15000)
+    pollTimer.unref?.()
+    void pollUsage()
+  }
+
+  function reportActivity(workspaceId) {
+    if (!options.onEconomy) return
+    const before = options.getConfig?.()
+    void Promise.resolve(poll).then(() => {
+      if (!disposed && (!before || (before.mode === 'work' && before.coat === options.getConfig?.()?.coat))) {
+        return options.onEconomy({ type: 'earn_orca_activity', workspaceId })
+      }
+    }).catch(() => {})
+  }
+
   function handleAgentStatusChanged(payload) {
     if (disposed || !payload || typeof payload !== 'object') return
+    if (payload.state === 'done' || payload.state === 'idle') void pollUsage()
     const workspaceId = payload.workspaceListId ?? payload.workspaceId ?? null
     const terminalId = typeof payload.terminalId === 'string' && payload.terminalId ? payload.terminalId : null
     const sessionKey = payload.paneKey || payload.sessionId || terminalId
       || (workspaceId ? fallbackKeyForWorkspace(workspaceId) : '__default__')
+
+    let wasWorking = sessions.get(sessionKey)?.state === 'thinking'
+      || Boolean(workspaceId && sessions.get(fallbackKeyForWorkspace(workspaceId))?.state === 'thinking')
+    if (!wasWorking && terminalId) {
+      for (const entry of sessions.values()) {
+        if (entry.terminalId === terminalId && entry.state === 'thinking') {
+          wasWorking = true
+          break
+        }
+      }
+    }
 
     if (workspaceId) {
       sessions.delete(fallbackKeyForWorkspace(workspaceId))
@@ -486,6 +554,9 @@ export function createOrcaAgentTracker(orca, options = {}) {
       const hadSession = sessions.delete(sessionKey)
       const hadTools = removeToolsForTerminal(terminalId)
       const wasActive = hadSession || hadTools
+      if (wasWorking && payload.mainAgent?.outcome !== 'failure') {
+        reportActivity(workspaceId)
+      }
       if (wasActive) {
         if (payload.mainAgent?.outcome === 'failure') {
           triggerError()
@@ -495,6 +566,24 @@ export function createOrcaAgentTracker(orca, options = {}) {
           recompute({ forceBump: true })
         }
       } else {
+        recompute()
+      }
+      return
+    }
+
+    if (payload.state === 'idle') {
+      const nextMutationSeq = ++mutationSeq
+      if (reconcileActive) {
+        recentDoneKeys.set(sessionKey, nextMutationSeq)
+        if (terminalId) recentDoneTerminals.set(terminalId, nextMutationSeq)
+        if (workspaceId) recentDoneWorkspaces.set(workspaceId, nextMutationSeq)
+      }
+      const hadSession = sessions.delete(sessionKey)
+      const hadTools = removeToolsForTerminal(terminalId)
+      if (wasWorking) {
+        reportActivity(workspaceId)
+      }
+      if (hadSession || hadTools) {
         recompute()
       }
     }
@@ -546,6 +635,8 @@ export function createOrcaAgentTracker(orca, options = {}) {
       if (disposed || !event || typeof event !== 'object') return undefined
       const key = toolKeyFromEvent(event)
       const existing = activeTools.get(key)
+      const workspaceId = event.workspaceId ?? existing?.workspaceId
+      reportActivity(workspaceId)
       if (existing) {
         clearToolEntry(existing)
         activeTools.delete(key)
@@ -580,6 +671,9 @@ export function createOrcaAgentTracker(orca, options = {}) {
     getState: () => snapshot,
     getActiveCount: computeActiveCount,
     reconcile,
+    pollUsage,
+    startUsage,
+    resetUsageWindow,
     handleAgentStatusChanged,
     handleWorkspaceChanged,
     onToolBefore,
@@ -603,6 +697,7 @@ export function createOrcaAgentTracker(orca, options = {}) {
     dispose() {
       if (disposed) return
       disposed = true
+      clearInterval(pollTimer)
       clearErrorTimer()
       clearCompletedTimer()
       if (reconcileTimer !== null) {

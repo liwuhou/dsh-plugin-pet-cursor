@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
 if not defined VCToolsInstallDir (
@@ -40,7 +40,7 @@ if /i not "%~1"=="quick" (
   if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "NEED_NPM=0"
   if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "NEED_NPM=0"
   if exist "%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe" set "NEED_NPM=0"
-  if "%NEED_NPM%"=="1" (
+  if "!NEED_NPM!"=="1" (
     call npm ci --no-audit --no-fund || exit /b 1
   ) else (
     echo Skipping npm ci ^(local canvas or system Chrome/Edge detected^).
@@ -48,6 +48,7 @@ if /i not "%~1"=="quick" (
   node bake.cjs "%OUT%" || exit /b 1
 )
 
+if not exist "%OUT%\accessories.bin" (echo ERROR: Run full bake first.& exit /b 1)
 rc /nologo /fo "%OUT%\app.res" app.rc || exit /b 1
 cl /nologo /O2 /std:c++17 /utf-8 /W4 /EHsc /MT /DUNICODE /D_UNICODE /I"%OUT%" /Fo"%OUT%\main.obj" /Fe"%OUT%\CatCursor.exe" main.cpp "%OUT%\app.res" user32.lib gdi32.lib shell32.lib ole32.lib windowscodecs.lib shcore.lib /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF || exit /b 1
 

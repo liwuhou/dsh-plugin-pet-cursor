@@ -1,3 +1,4 @@
+import { isClientEconomyAction } from '../shared/economy.mjs'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -47,9 +48,9 @@ function readPackageVersion() {
   try {
     const raw = fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')
     const parsed = JSON.parse(raw)
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.5.0'
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.6.0'
   } catch {
-    return '1.5.0'
+    return '1.6.0'
   }
 }
 
@@ -194,8 +195,15 @@ export function createCatCursorHost(ctx, options = {}) {
   const routeDisposers = []
   const sseClients = new Set()
   let disposed = false
+  let broker = null
 
-  const tracker = options.tracker ?? createAgentTracker(ctx, options.trackerOptions)
+  const tracker = options.tracker ?? createAgentTracker(ctx, {
+    ...options.trackerOptions,
+    onUsage(action) {
+      if (!disposed) void broker?.economyAction(action)
+      options.trackerOptions?.onUsage?.(action)
+    },
+  })
 
   const injectedCompanion = options.companion ?? null
   const support = injectedCompanion
@@ -235,8 +243,6 @@ export function createCatCursorHost(ctx, options = {}) {
       : undefined))
     : undefined
 
-  let broker = null
-
   function getSnapshot() {
     if (!broker) {
       return {
@@ -254,6 +260,8 @@ export function createCatCursorHost(ctx, options = {}) {
     const snap = broker.getSnapshot()
     return {
       config: snap.config,
+      economy: snap.economy,
+      stamina: snap.stamina,
       agentState: snap.agentState,
       companionAlive: snap.companionAlive,
       nativeSupported: snap.nativeSupported,
@@ -265,9 +273,9 @@ export function createCatCursorHost(ctx, options = {}) {
     }
   }
 
-  function broadcast(type = 'update') {
+  function broadcast(type = 'update', action) {
     if (disposed || sseClients.size === 0) return
-    const chunk = encoder.encode(formatSseMessage({ type, ...getSnapshot() }))
+    const chunk = encoder.encode(formatSseMessage({ type, action, ...getSnapshot() }))
     for (const client of [...sseClients]) {
       client.send(chunk)
     }
@@ -291,6 +299,7 @@ export function createCatCursorHost(ctx, options = {}) {
       maxRestarts: options.maxRestarts,
       onConfigChanged: callbacks.onConfigChanged,
       onAckAlert: callbacks.onAckAlert,
+      onStats: callbacks.onStats,
       onAliveChange: callbacks.onAliveChange,
       onUnexpectedExit: callbacks.onUnexpectedExit,
       onError: (err) => {
@@ -309,6 +318,9 @@ export function createCatCursorHost(ctx, options = {}) {
     configPath,
     mirrorConfigPath,
     persistConfig: true,
+    economyPath: options.economyPath ?? env.PET_CURSOR_ECONOMY_PATH
+      ?? (isolatedTestHome ? path.join(dshHome, 'economy.json') : undefined),
+    onPetAction: action => broadcast('pet_action', action),
     initialConfig,
     initialAgentState: tracker.getState(),
     nativeSupported,
@@ -335,6 +347,8 @@ export function createCatCursorHost(ctx, options = {}) {
     const snap = broker.updateConfig(patch)
     return {
       config: snap.config,
+      economy: snap.economy,
+      stamina: snap.stamina,
       agentState: snap.agentState,
       companionAlive: snap.companionAlive,
       nativeSupported: snap.nativeSupported,
@@ -422,7 +436,7 @@ export function createCatCursorHost(ctx, options = {}) {
     })
   }
 
-  async function handleConfigPost(request) {
+  async function handleConfigPost(request, shop = false) {
     let body
     try {
       const read = await readBoundedText(request, MAX_CONFIG_BODY_BYTES)
@@ -432,6 +446,11 @@ export function createCatCursorHost(ctx, options = {}) {
       body = read.text ? JSON.parse(read.text) : null
     } catch {
       return jsonResponse({ error: 'Invalid JSON body.' }, 400)
+    }
+    if (shop) {
+      if (!isClientEconomyAction(body)) return jsonResponse({ error: 'invalid_action' }, 400)
+      const result = await broker.economyAction(body)
+      return result.ok ? jsonResponse(getSnapshot(), 200) : jsonResponse(result, 409)
     }
     const checked = validateConfigPatch(body)
     if (!checked.ok) {
@@ -471,7 +490,13 @@ export function createCatCursorHost(ctx, options = {}) {
     path: '/api/pet-cursor/config',
     methods: ['POST'],
     requestBody: 'buffered',
-    fetch: handleConfigPost,
+    fetch: request => handleConfigPost(request),
+  })
+  registerRoute({
+    path: '/api/pet-cursor/economy',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => handleConfigPost(request, true),
   })
   registerRoute({
     path: '/api/pet-cursor/ack',

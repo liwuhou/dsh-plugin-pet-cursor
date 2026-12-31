@@ -16,6 +16,19 @@ window.__ModuleLoader__.load({
 
     var zh = {
       title: '桌面萌宠',
+      interact: '互动', shop: '商店', dress: '装扮', settings: '设置', stamina: '体力',
+      coins: '币', feed: '投喂', owned: '已拥有', buy: '购买', low: '还差', stock: '库存',
+      head: '头顶', eyes: '眼部', neck: '颈部', takeOff: '摘下', clear: '全部卸下',
+      empty: '去商店选购', earnings: '累计收益', work: '保底', tokens: 'Agent',
+      earnRules: '营业 5 分钟 +1 币（12/时）· DSH 每 1 万加权 Token +1 币（步上限 5）· Orca 每 10 万 Token +1 币（次上限 8），无 Token 活跃 60 秒 +1 币',
+      devTitle: '开发者测试工具',
+      devBackedUp: '已自动备份正式存档，随时可无损还原',
+      devAddCoins: '+500 币',
+      devUnlockAll: '解锁全部装扮',
+      devAddFood: '零食各 +3',
+      devResetPet: '重置当前宠物',
+      devExitRestore: '退出并还原正式存档',
+      devExitKeep: '退出（保留当前数据）',
       trigger: '萌宠',
       close: '关闭萌宠面板',
       'section.mode': '模式',
@@ -57,6 +70,19 @@ window.__ModuleLoader__.load({
 
     var en = {
       title: 'Desktop Pet',
+      interact: 'Interact', shop: 'Shop', dress: 'Outfits', settings: 'Settings', stamina: 'Stamina',
+      coins: ' coins', feed: 'Feed', owned: 'Owned', buy: 'Buy', low: 'Need', stock: 'Stock',
+      head: 'Head', eyes: 'Eyes', neck: 'Neck', takeOff: 'Remove', clear: 'Remove all',
+      empty: 'Visit the shop', earnings: 'Earned', work: 'Base', tokens: 'Agent',
+      earnRules: 'On Duty +1 coin / 5m (12/h) · DSH +1 / 10k weighted tokens (max 5/step) · Orca +1 / 100k tokens (max 8/poll) or +1 / 60s activity',
+      devTitle: 'Dev Sandbox',
+      devBackedUp: 'Real save backed up; restore anytime',
+      devAddCoins: '+500 coins',
+      devUnlockAll: 'Unlock outfits',
+      devAddFood: '+3 all snacks',
+      devResetPet: 'Reset pet',
+      devExitRestore: 'Exit & restore save',
+      devExitKeep: 'Exit (keep data)',
       trigger: 'Pet',
       close: 'Close desktop pet panel',
       'section.mode': 'Mode',
@@ -163,6 +189,7 @@ window.__ModuleLoader__.load({
       '  z-index: 1200;',
       '  box-sizing: border-box;',
       '  width: 304px;',
+      '  max-width: calc(100vw - 16px);',
       '  max-height: calc(100vh - 24px);',
       '  overflow-y: auto;',
       '  padding: 12px;',
@@ -174,6 +201,25 @@ window.__ModuleLoader__.load({
       '  flex-direction: column;',
       '  gap: 10px;',
       '}',
+      '.dsh-pet-cursor-wallet, .dsh-pet-cursor-tabs, .dsh-pet-cursor-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }',
+      '.dsh-pet-cursor-wallet { font-variant-numeric: tabular-nums; flex-wrap: wrap; }',
+      '.dsh-pet-cursor-wallet progress { height: 7px; width: 100%; accent-color: var(--dsw-alias-button-primary-fill); }',
+      '.dsh-pet-cursor-balance { display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }',
+      '.dsh-pet-cursor-balance::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }',
+      '.dsh-pet-cursor-delta { animation: pet-cursor-rise 1.8s ease-out forwards; }',
+      '@keyframes pet-cursor-rise { 70% { opacity: 1; } to { opacity: 0; transform: translateY(-5px); } }',
+      '.dsh-pet-cursor-body { overflow-y: auto; min-height: 0; display: grid; gap: 10px; padding: 2px; }',
+      '.dsh-pet-cursor-row { overflow-wrap: anywhere; min-width: 0; }',
+      '.dsh-pet-cursor-row > span { min-width: 0; flex: 1; }',
+      '.dsh-pet-cursor-dev-badge { display: inline-flex; align-items: center; padding: 1px 5px; margin-left: 6px; border-radius: 999px; background: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-label-primary-foreground); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; vertical-align: middle; }',
+      '.dsh-pet-cursor-dev-box { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; border: 0.5px dashed var(--dsw-alias-state-warn-primary); background: var(--dsw-alias-bg-layer-3); }',
+      '.dsh-pet-cursor-dev-box .dsh-pet-cursor-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }',
+      '.dsh-pet-cursor-dev-box .dsh-pet-cursor-option { padding: 4px 5px; font-size: 11px; }',
+      '.dsh-pet-cursor-version { appearance: none; align-self: center; padding: 2px 6px; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-size: 11px; cursor: pointer; }',
+      '.dsh-pet-cursor-version:hover:not(:disabled) { color: var(--dsw-alias-label-secondary); }',
+      '.dsh-pet-cursor-row small { display: block; font-size: 11px; color: var(--dsw-alias-label-secondary); }',
+      '.dsh-pet-cursor-row button { flex: none; max-width: 50%; }',
+      '.dsh-pet-cursor-tabs button { flex: 1; padding: 6px 2px; }',
       '.dsh-pet-cursor-header {',
       '  display: flex;',
       '  align-items: center;',
@@ -239,7 +285,8 @@ window.__ModuleLoader__.load({
       '}',
       '.dsh-pet-cursor-group.is-grid .dsh-pet-cursor-option {',
       '  padding: 4px 3px;',
-      '  white-space: nowrap;',
+      '  white-space: normal;',
+      '  overflow-wrap: anywhere;',
       '  font-size: 11.5px;',
       '  line-height: 1.25;',
       '  min-height: 27px;',
@@ -312,6 +359,7 @@ window.__ModuleLoader__.load({
       '  font-size: 12px;',
       '}',
       '@media (prefers-reduced-motion: reduce) {',
+      '  .dsh-pet-cursor-delta { animation: none; }',
       '  .dsh-pet-cursor-trigger,',
       '  .dsh-pet-cursor-option {',
       '    transition: none;',
@@ -397,6 +445,7 @@ window.__ModuleLoader__.load({
           lowPower: false,
           keepPointer: false,
           soundBubble: true,
+          devMode: false,
         },
         agentState: { state: 'idle', toolName: null, seq: 0, alertAcked: false },
         companionAlive: false,
@@ -421,7 +470,15 @@ window.__ModuleLoader__.load({
         },
         applyServerSnapshot: function (payload) {
           if (!payload || typeof payload !== 'object') return
+          var prev = state.economy
+          var next = payload.economy || prev
+          var diff = next && prev && next.coat === prev.coat ? next.current.coins - prev.current.coins : 0
           state = Object.assign({}, state, {
+            economy: next,
+            delta: diff ? { value: diff, at: Date.now() } : (next && prev && next.coat === prev.coat ? state.delta : null),
+            stamina: payload.stamina == null ? state.stamina : payload.stamina,
+            windowStamina: payload.config && (state.config.coat !== payload.config.coat ||
+              state.config.mode !== payload.config.mode || state.config.scope !== payload.config.scope) ? 100 : state.windowStamina,
             config: payload.config || state.config,
             agentState: payload.agentState || state.agentState,
             companionAlive: Boolean(payload.companionAlive),
@@ -496,7 +553,7 @@ window.__ModuleLoader__.load({
               buf += decoder ? decoder.decode(res.value, { stream: true }) : String(res.value)
               buf = consumeSseBuffer(buf, function (payload) {
                 store.applyServerSnapshot(payload)
-                onSnapshot(store.getSnapshot())
+                onSnapshot(store.getSnapshot(), payload.type === 'pet_action' ? payload.action : null)
               })
               return pump()
             })
@@ -543,9 +600,9 @@ window.__ModuleLoader__.load({
         })
       }
 
-      function updateConfig(patch) {
+      function updateConfig(patch, isShop) {
         store.set({ busy: true, error: false })
-        return postJson('/api/pet-cursor/config', patch)
+        return postJson(isShop ? '/api/pet-cursor/economy' : '/api/pet-cursor/config', patch)
           .then(function (response) {
             if (!response.ok) throw new Error('HTTP ' + response.status)
             return response.json()
@@ -564,22 +621,32 @@ window.__ModuleLoader__.load({
         void postJson('/api/pet-cursor/ack', { seq: seq }).catch(function () {})
       }
 
-      function ensureStage(snap) {
+      function stageConfig(snap) {
+        var p = snap.economy && snap.economy.pets[snap.config.coat]
+        return Object.assign({}, snap.config, { equipped: p ? p.equipped : {} })
+      }
+
+      function ensureStage(snap, action) {
         if (disposed) return
         var wantWindow = snap.config.scope === 'window' && snap.config.mode !== 'paused'
         if (!wantWindow) {
           if (stage) {
-            void stage.applyConfig(snap.config).catch(function () {})
+            void stage.applyConfig(stageConfig(snap)).catch(function () {})
             stage.applyAgentState(snap.agentState)
           }
           return
         }
         if (stage) {
-          void stage.applyConfig(snap.config).catch(function () {})
+          void stage.applyConfig(stageConfig(snap)).then(function () {
+            if (stage && action) stage.applyAction(action)
+          }).catch(function () {})
           stage.applyAgentState(snap.agentState)
           return
         }
-        if (stagePromise) return
+        if (stagePromise) {
+          if (action) void stagePromise.then(function () { if (stage) stage.applyAction(action) })
+          return
+        }
         stagePromise = loadSiblingScript('inWindowStage').then(function (mod) {
           stagePromise = null
           if (disposed) return
@@ -589,10 +656,13 @@ window.__ModuleLoader__.load({
             stage = mod.createInWindowStage({
               assetBase: '/api/pet-cursor/assets',
               onAckAlert: ackAlert,
+              onStamina: function (value) { store.set({ windowStamina: value }) },
             })
           }
-          void stage.applyConfig(latest.config).catch(function () {})
           stage.applyAgentState(latest.agentState)
+          return stage.applyConfig(stageConfig(latest)).then(function () {
+            if (stage && action) stage.applyAction(action)
+          })
         }).catch(function () {
           stagePromise = null
         })
@@ -637,6 +707,7 @@ window.__ModuleLoader__.load({
           t: t,
           store: store,
           onUpdateConfig: updateConfig,
+          onEconomy: function (action) { return updateConfig(action, true) },
         })
       }
 

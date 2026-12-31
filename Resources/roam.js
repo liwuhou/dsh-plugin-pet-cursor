@@ -82,6 +82,10 @@
         return {
             setConfig,
             reset,
+            feed(amount) {
+                if (Number.isFinite(amount) && amount > 0) reset(stamina + amount);
+                return stamina;
+            },
             classifyRate,
             step,
             isReadyToWake,
@@ -495,6 +499,13 @@
         }
 
         return {
+            wakeAfterSnack() {
+                if (state !== 'exhausted') return false;
+                state = 'exhausted_wake';
+                stateElapsed = wakeSeconds = 0;
+                desiredFps = 60;
+                return true;
+            },
             update,
             suspend,
             notifyInteraction,
@@ -872,6 +883,12 @@
         }
 
         return {
+            wakeAfterSnack() {
+                if (state !== 'resting') return false;
+                state = 'waking';
+                wakeRemainingSec = wakeDurationSec;
+                return true;
+            },
             isActive,
             isCapped,
             setProfile,

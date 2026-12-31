@@ -183,6 +183,10 @@ std::string jsonEscape(const std::string& s) {
 }
 
 struct JsonMsg {
+    std::string name, itemId;
+    unsigned accMask=0;
+    bool hasEquipment=false;
+    double staminaGain=0;
     std::string type;
     bool hasMode = false;
     std::string mode;
@@ -340,7 +344,7 @@ class JsonParser {
 public:
     explicit JsonParser(const std::string& s) : src(s) {}
 
-    bool parse(JsonMsg& msg) {
+    bool parse(JsonMsg& msg, bool slots=false) {
         skipWs();
         if (pos >= src.size() || src[pos] != '{') return false;
         ++pos;
@@ -355,7 +359,25 @@ public:
             size_t vs = 0, ve = 0;
             if (!skipValue(vs, ve)) return false;
             std::string raw = src.substr(vs, ve - vs);
-            if (key == "type" && raw.size() >= 2 && raw.front() == '"') {
+            if (slots) {
+                // Last key wins even if a sender repeats a slot.
+                if (key=="head") msg.accMask &= ~3u;
+                if (key=="eyes") msg.accMask &= ~4u;
+                if (key=="neck") msg.accMask &= ~24u;
+                if (key=="head" && raw=="\"santaHat\"") msg.accMask |= 1;
+                if (key=="head" && raw=="\"crown\"") msg.accMask |= 2;
+                if (key=="eyes" && raw=="\"sunglasses\"") msg.accMask |= 4;
+                if (key=="neck" && raw=="\"bowtie\"") msg.accMask |= 8;
+                if (key=="neck" && raw=="\"scarf\"") msg.accMask |= 16;
+            } else if (key == "equipped") {
+                JsonMsg equipment;
+                msg.hasEquipment = JsonParser(raw).parse(equipment,true);
+                msg.accMask = equipment.accMask;
+            } else if (key == "name" || key == "itemId") {
+                JsonParser(raw).parseString(key=="name"?msg.name:msg.itemId);
+            } else if (key == "staminaGain") {
+                if (!parseNumber(raw,msg.staminaGain)) return false;
+            } else if (key == "type" && raw.size() >= 2 && raw.front() == '"') {
                 JsonParser sp(raw);
                 sp.parseString(msg.type);
             } else if (key == "mode" && raw.size() >= 2 && raw.front() == '"') {
@@ -576,6 +598,15 @@ struct Pet {
 
     // Unified 0..100 stamina pool shared across play and on-duty work modes.
     double stamina = kStaminaMax;
+    double feast = 0;
+    bool richSnack = false;
+    bool renderFeast(double dt, double scale) {
+        if (feast<=0) return false;
+        feast=std::max(0.,feast-dt);
+        cat.show(atlas,coatFrame(richSnack ? black_purr360 : black_sit, -kPi/4, 1-feast/3.2),scale/kBakeScale,x,y);
+        yarn.hide();
+        return true;
+    }
     bool playResting = false;
     bool playWaking = false;
     double playRestElapsed = 0.0;
@@ -658,6 +689,8 @@ struct Pet {
     void setCoatIndex(int nextIdx) {
         if (nextIdx < 0 || nextIdx >= kCoatCount || nextIdx == coatIndex) return;
         coatIndex = nextIdx;
+        cat.accMask = 0;
+        feast = 0;
         resetPlayPacer();
         suspendRoam(true);
     }
@@ -1233,6 +1266,7 @@ struct Pet {
         }
         double dx = static_cast<double>(p.x - last.x);
         double dy = static_cast<double>(p.y - last.y);
+        if (!drag && renderFeast(dt,s)) {last=p; return kMinInterval;}
         PlayStepResult step = stepPlayState(p, t, dt, s);
         double hz = step.hz;
 
@@ -1270,6 +1304,7 @@ struct Pet {
             return 1.0 / 60.0;
         }
 
+        if (renderFeast(dt,s)) return kMinInterval;
         if (petPurrRemaining > 0.0) {
             petPurrRemaining = std::max(0.0, petPurrRemaining - dt);
             double progress = std::clamp((2.6 - petPurrRemaining) / 2.6, 0.0, 0.999);
@@ -1742,7 +1777,7 @@ struct App {
     void emitStats(double curFps, double worstMs) {
         if (!companionStdio) return;
         char buf[160];
-        std::snprintf(buf, sizeof(buf), "{\"type\":\"stats\",\"fps\":%.1f,\"worstMs\":%.1f}", curFps, worstMs);
+        std::snprintf(buf, sizeof(buf), "{\"type\":\"stats\",\"fps\":%.1f,\"worstMs\":%.1f,\"stamina\":%.0f}", curFps, worstMs, pet.stamina);
         io->writeLine(buf);
     }
 
@@ -1904,6 +1939,7 @@ struct App {
                     int idx = coatIndexFromString(msg.coat);
                     if (idx >= 0) pet.setCoatIndex(idx);
                 }
+                if (msg.hasEquipment) pet.cat.accMask = msg.accMask;
                 if (msg.hasScale && msg.scale > 0.0) {
                     pet.size = std::clamp(static_cast<int>(std::lround(msg.scale * 100.0)), 30, 200);
                 }
@@ -1912,6 +1948,18 @@ struct App {
                 if (msg.hasSoundBubble) soundBubble = msg.soundBubble;
                 if (modeChanged || msg.hasKeepPointer) applyModeVisuals();
                 dirty = true;
+            } else if (msg.type == "action" && msg.name=="feed" && mode!=Mode::Paused
+                       && (!msg.hasCoat || coatIndexFromString(msg.coat)==pet.coatIndex)
+                       && (msg.itemId=="cannedFood" || msg.itemId=="freezeDried" || msg.itemId=="driedFish")) {
+                pet.richSnack=(msg.itemId=="freezeDried" || msg.itemId=="cannedFood");
+                double cap=msg.itemId=="cannedFood"?90.:(msg.itemId=="freezeDried"?75.:35.);
+                pet.stamina=std::min(kStaminaMax,pet.stamina+std::clamp(msg.staminaGain,0.,cap));
+                if (pet.richSnack) {
+                    pet.playResting=pet.playWaking=false;
+                    if (pet.roamState==RoamState::Exhausted) pet.suspendRoam(true);
+                }
+                pet.feast=3.2;
+                dirty=true;
             } else if (msg.type == "agent") {
                 AgentState next = AgentState::Idle;
                 if (msg.hasState && agentStateFromString(msg.state, next)) {

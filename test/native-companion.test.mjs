@@ -140,7 +140,7 @@ test('real headless darwin companion: ready handshake, bidirectional NDJSON, cra
     assert.equal(ackAlerts[0], 77)
 
     assert.equal(companion.sendRaw({ type: '_test_stats', fps: 59.5, worstMs: 16.8 }), true)
-    await waitFor(() => statsEvents.length === 1)
+    await waitFor(() => statsEvents.some(s => s.fps === 59.5))
     assert.equal(statsEvents[0].type, 'stats')
 
     // Unexpected crash triggers bounded auto-restart

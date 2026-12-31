@@ -26,6 +26,7 @@ export const SYNCED_CONFIG_KEYS = Object.freeze([
   'lowPower',
   'keepPointer',
   'soundBubble',
+  'devMode',
 ])
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -36,7 +37,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   lowPower: false,
   keepPointer: false,
   soundBubble: true,
+  devMode: false,
 })
+
+export const isEnvDevMode = (env = process.env) => env?.PET_CURSOR_DEV_MODE === '1'
 
 const COAT_SET = new Set(COATS)
 const MODE_SET = new Set(MODES)
@@ -73,7 +77,8 @@ export function normalizeStoredConfig(raw, nativeSupported = true) {
   const lowPower = typeof input.lowPower === 'boolean' ? input.lowPower : DEFAULT_CONFIG.lowPower
   const keepPointer = typeof input.keepPointer === 'boolean' ? input.keepPointer : DEFAULT_CONFIG.keepPointer
   const soundBubble = typeof input.soundBubble === 'boolean' ? input.soundBubble : DEFAULT_CONFIG.soundBubble
-  return { mode, scope, coat, scale, lowPower, keepPointer, soundBubble }
+  const devMode = typeof input.devMode === 'boolean' ? input.devMode : DEFAULT_CONFIG.devMode
+  return { mode, scope, coat, scale, lowPower, keepPointer, soundBubble, devMode }
 }
 
 export function validateConfigPatch(input) {
@@ -106,7 +111,7 @@ export function validateConfigPatch(input) {
     }
     patch.scale = snapped
   }
-  for (const key of ['lowPower', 'keepPointer', 'soundBubble']) {
+  for (const key of ['lowPower', 'keepPointer', 'soundBubble', 'devMode']) {
     if (Object.hasOwn(input, key)) {
       if (typeof input[key] !== 'boolean') {
         return { ok: false, error: `Invalid ${key}: expected boolean.` }
@@ -126,6 +131,7 @@ export function pickSyncedConfig(config) {
     lowPower: normalized.lowPower,
     keepPointer: normalized.keepPointer,
     soundBubble: normalized.soundBubble,
+    devMode: normalized.devMode,
   }
 }
 
@@ -193,8 +199,9 @@ export function loadSharedConfig(options = {}) {
 
   if (fsImpl.existsSync(sharedPath)) {
     const parsed = readJsonFile(sharedPath, fsImpl)
+    const normalized = normalizeStoredConfig(isPlainObject(parsed) ? parsed : null, nativeSupported)
     return {
-      config: normalizeStoredConfig(isPlainObject(parsed) ? parsed : null, nativeSupported),
+      config: isEnvDevMode(env) ? { ...normalized, devMode: true } : normalized,
       path: sharedPath,
       migratedFrom: null,
     }
@@ -238,7 +245,7 @@ export function loadSharedConfig(options = {}) {
   }
 
   return {
-    config: normalized,
+    config: isEnvDevMode(env) ? { ...normalized, devMode: true } : normalized,
     path: sharedPath,
     migratedFrom,
   }

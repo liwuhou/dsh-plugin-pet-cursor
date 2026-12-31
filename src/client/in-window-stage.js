@@ -439,6 +439,8 @@
             if (msg.type === 'pos' && typeof msg.x === 'number' && typeof msg.y === 'number') {
               catPos = { x: msg.x, y: msg.y }
               updateHitboxGeometry()
+            } else if (msg.type === 'stamina' && typeof opts.onStamina === 'function') {
+              opts.onStamina(msg.stamina)
             } else if (msg.type === 'ack_alert') {
               onAckAlert(msg.seq)
             }
@@ -481,7 +483,10 @@
     handle = {
       applyConfig: function (nextConfig) {
         if (!nextConfig || disposed) return Promise.resolve()
-        currentConfig = Object.assign({}, currentConfig, nextConfig)
+        var merged = Object.assign({}, currentConfig, nextConfig)
+        // Wallet and stamina updates must not reset ongoing play or agent poses.
+        if (engine && JSON.stringify(merged) === JSON.stringify(currentConfig)) return Promise.resolve()
+        currentConfig = merged
         if (!activeInWindow()) {
           teardownStage()
           return Promise.resolve()
@@ -490,8 +495,14 @@
           if (!disposed && activeInWindow()) applyStateNow()
         })
       },
+      applyAction: function (action) {
+        if (engine && activeInWindow() && action && action.name === 'feed' && action.coat === currentConfig.coat) {
+          engine.feed(action)
+        }
+      },
       applyAgentState: function (agentState) {
         if (!agentState || disposed) return
+        if (engine && JSON.stringify(currentAgent) === JSON.stringify(agentState)) return
         currentAgent = agentState
         if (engine && activeInWindow()) {
           engine.setAgentState(currentAgent)

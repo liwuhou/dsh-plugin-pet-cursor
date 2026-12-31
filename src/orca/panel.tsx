@@ -1,5 +1,8 @@
 import {
   Badge,
+  Progress,
+  Tabs,
+  Tab,
   Button,
   Callout,
   Card,
@@ -26,6 +29,7 @@ interface PetConfig {
   lowPower: boolean
   keepPointer: boolean
   soundBubble: boolean
+  devMode?: boolean
 }
 
 interface HostEntry {
@@ -37,7 +41,29 @@ interface HostEntry {
   isLeader: boolean
 }
 
+interface Product {
+  id: string
+  name: string
+  slot?: string
+  price: number
+  staminaGain?: number
+}
+
 interface PetSnapshot {
+  economy?: {
+    coat: string
+    hasDevBackup?: boolean
+    catalog: Product[]
+    pets: Record<string, { coins: number }>
+    current: {
+      coins: number
+      equipped: Record<string, string | null>
+      ownedAccessories: string[]
+      inventory: Record<string, number>
+      stats: { totalEarnedCoins: number; totalWorkCoins: number; totalTokenCoins: number }
+    }
+  }
+  stamina?: number
   role: string
   leaderHostId: string | null
   leaderHostKind: string | null
@@ -66,6 +92,7 @@ const DEFAULT_SNAPSHOT: PetSnapshot = {
     lowPower: false,
     keepPointer: false,
     soundBubble: true,
+    devMode: false,
   },
   agentState: {
     state: 'idle',
@@ -156,11 +183,43 @@ async function applyConfigPatch(patch: Partial<PetConfig>): Promise<void> {
   }
 }
 
+let versionTapTimes: number[] = []
+
+function onVersionTap(devMode: boolean): void {
+  if (devMode) return
+  const now = Date.now()
+  const recent = versionTapTimes.filter((ts) => now - ts <= 3000)
+  recent.push(now)
+  if (recent.length >= 5) {
+    versionTapTimes = []
+    void applyConfigPatch({ devMode: true })
+  } else {
+    versionTapTimes = recent
+  }
+}
+
+async function transact(type: string, coat: string, itemId?: string, slot?: string, extra?: Record<string, unknown>) {
+  set(busyAtom, true)
+  set(errorAtom, null)
+  try {
+    const next = await plugin.request('pet.economyAction', {
+      type, coat, ...(itemId ? { itemId } : {}), ...(slot ? { slot } : {}), ...(extra ?? {}),
+    })
+    if (isSnapshot(next)) set(snapshotAtom, next)
+  } catch {
+    set(errorAtom, '操作未完成，请检查当前宠物、余额与库存。')
+  } finally {
+    set(busyAtom, false)
+  }
+}
+
 export function setup(ctx: PanelContext) {
   let cancelled = false
+  versionTapTimes = []
   ctx.subscriptions.push({
     dispose() {
       cancelled = true
+      versionTapTimes = []
     },
   })
 
@@ -197,10 +256,58 @@ export default function PetControlPanel() {
   const busy = read(busyAtom)
 
   const cfg = snapshot.config
+  const devMode = Boolean(cfg.devMode)
+  const economy = snapshot.economy?.coat === cfg.coat ? snapshot.economy : undefined
+  const wallet = economy?.current
+  const catalog = economy?.catalog ?? []
+  const locked = busy || !wallet || cfg.mode === 'paused'
+  const slots: Record<string, string> = { head: '头顶', eyes: '眼部', neck: '颈部' }
+  const outfit = catalog.filter(i => i.slot && wallet?.equipped[i.slot] === i.id)
+  const stamina = snapshot.stamina ?? 100
   const agentStateKey = snapshot.agentState?.state ?? 'idle'
   const stateInfo = STATE_META[agentStateKey] ?? STATE_META.idle
   const leaderLabel = snapshot.leaderHostKind ? hostKindLabel(snapshot.leaderHostKind) : '连接中'
   const hosts = Array.isArray(snapshot.hosts) ? snapshot.hosts : []
+
+  const renderDevCard = (showExit: boolean) => devMode ? (
+    <Card
+      title="开发者测试工具"
+      description={showExit && economy?.hasDevBackup ? '已自动备份正式存档，随时可无损还原' : '仅作用于当前选中宠物'}
+    >
+      <Stack gap="xs">
+        <Grid columns={2} gap="xs">
+          <Button size="xs" variant="outline" tone="warning" disabled={busy || !wallet}
+            onPress={() => transact('dev_add_coins', cfg.coat, undefined, undefined, { amount: 500 })}>
+            +500 币
+          </Button>
+          <Button size="xs" variant="outline" tone="warning" disabled={busy || !wallet}
+            onPress={() => transact('dev_unlock_all', cfg.coat)}>
+            解锁全部装扮
+          </Button>
+          <Button size="xs" variant="outline" tone="warning" disabled={busy || !wallet}
+            onPress={() => transact('dev_add_food', cfg.coat)}>
+            零食各 +3
+          </Button>
+          <Button size="xs" variant="outline" tone="danger" disabled={busy || !wallet}
+            onPress={() => transact('dev_reset_pet', cfg.coat)}>
+            重置当前宠物
+          </Button>
+        </Grid>
+        {showExit && (
+          <Row gap="xs" wrap>
+            <Button size="xs" variant="solid" tone="accent" disabled={busy}
+              onPress={() => transact('dev_exit_restore', cfg.coat)}>
+              退出并还原正式存档
+            </Button>
+            <Button size="xs" variant="outline" tone="neutral" disabled={busy}
+              onPress={() => transact('dev_exit_keep', cfg.coat)}>
+              退出（保留当前数据）
+            </Button>
+          </Row>
+        )}
+      </Stack>
+    </Card>
+  ) : null
 
   return (
     <Stack gap="sm">
@@ -229,6 +336,12 @@ export default function PetControlPanel() {
           description={cfg.mode === 'paused' ? '已暂停桌面伴侣' : (cfg.mode === 'play' ? '玩耍模式：追逐红点与毛线球' : '营业模式：实时联动 Agent')}
         >
           <Stack gap="xs">
+            <Row gap="xs" wrap align="center">
+              {devMode && <Badge tone="danger">DEV</Badge>}
+              <Badge tone="warning">{wallet ? `${wallet.coins} 币` : '同步中'}</Badge>
+              {outfit.map(i => <Badge key={i.id}>{i.name}</Badge>)}
+            </Row>
+            <Progress label={`体力 ${stamina}%`} value={stamina / 100} />
             <Row gap="xs" wrap align="center">
               <Badge tone={stateInfo.tone}>{stateInfo.label}</Badge>
               <Badge tone={snapshot.role === 'leader' ? 'success' : 'neutral'}>
@@ -265,82 +378,182 @@ export default function PetControlPanel() {
         </Card>
       )}
 
-      <Card title="运行模式" description="点击切换全宿主同步模式">
-        <Stack gap="xs">
-          <Row gap="xs" wrap>
-            {MODE_OPTIONS.map((item) => (
-              <Button
-                key={item.id}
-                variant={cfg.mode === item.id ? 'solid' : 'outline'}
-                tone={item.id === 'play' ? 'success' : (item.id === 'work' ? 'accent' : 'neutral')}
-                size="sm"
-                disabled={busy}
-                onPress={() => applyConfigPatch({ mode: item.id })}
-              >
-                {item.label}
+      <Tabs label="萌宠面板" defaultValue="interact">
+        <Tab value="interact" label="互动">
+          <Stack gap="sm">
+            <Card title="运行模式" description="点击切换全宿主同步模式">
+              <Stack gap="xs">
+                <Row gap="xs" wrap>
+                  {MODE_OPTIONS.map((item) => (
+                    <Button
+                      key={item.id}
+                      variant={cfg.mode === item.id ? 'solid' : 'outline'}
+                      tone={item.id === 'play' ? 'success' : (item.id === 'work' ? 'accent' : 'neutral')}
+                      size="sm"
+                      disabled={busy}
+                      onPress={() => applyConfigPatch({ mode: item.id })}
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </Row>
+                <Text size="xs" muted>
+                  提示：直接点击桌面上的萌宠可摸摸头打呼噜并确认提醒
+                </Text>
+              </Stack>
+            </Card>
+
+            <Card title="萌宠角色" description="10 种 3D 骨骼角色（跨宿主即时切换）">
+              <Grid columns={2} gap="xs">
+                {PET_OPTIONS.map((pet) => (
+                  <Button
+                    key={pet.id}
+                    variant={cfg.coat === pet.id ? 'solid' : 'outline'}
+                    tone={cfg.coat === pet.id ? 'accent' : 'neutral'}
+                    size="xs"
+                    disabled={busy}
+                    onPress={() => applyConfigPatch({ coat: pet.id })}
+                  >
+                    {economy ? `${pet.label} · ${economy.pets[pet.id].coins}` : pet.label}
+                  </Button>
+                ))}
+              </Grid>
+            </Card>
+            <Card title="零食背包">
+              <Stack gap="xs">
+                {catalog.filter(i => i.staminaGain).map(i => (
+                  <Button key={i.id} size="sm" disabled={locked || !wallet?.inventory[i.id]}
+                    onPress={() => transact('feed_pet', cfg.coat, i.id)}>
+                    {`投喂 ${i.name} × ${wallet?.inventory[i.id]} · 体力 +${i.staminaGain}`}
+                  </Button>
+                ))}
+              </Stack>
+            </Card>
+            {renderDevCard(true)}
+            <Row align="center">
+              <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
+                onPress={() => onVersionTap(devMode)}>
+                v1.6.0
               </Button>
-            ))}
-          </Row>
-          <Text size="xs" muted>
-            提示：直接点击桌面上的萌宠可摸摸头打呼噜并确认提醒
-          </Text>
-        </Stack>
-      </Card>
-
-      <Card title="萌宠角色" description="10 种 3D 骨骼角色（跨宿主即时切换）">
-        <Grid columns={2} gap="xs">
-          {PET_OPTIONS.map((pet) => (
-            <Button
-              key={pet.id}
-              variant={cfg.coat === pet.id ? 'solid' : 'outline'}
-              tone={cfg.coat === pet.id ? 'accent' : 'neutral'}
-              size="xs"
-              disabled={busy}
-              onPress={() => applyConfigPatch({ coat: pet.id })}
-            >
-              {pet.label}
-            </Button>
-          ))}
-        </Grid>
-      </Card>
-
-      <Card title="尺寸与偏好">
-        <Stack gap="sm">
-          <Row gap="xs">
-            {SCALE_OPTIONS.map((item) => (
-              <Button
-                key={String(item.value)}
-                variant={Math.abs(cfg.scale - item.value) < 1e-3 ? 'solid' : 'outline'}
-                tone={Math.abs(cfg.scale - item.value) < 1e-3 ? 'accent' : 'neutral'}
-                size="sm"
-                disabled={busy}
-                onPress={() => applyConfigPatch({ scale: item.value })}
-              >
-                {item.label}
+            </Row>
+          </Stack>
+        </Tab>
+        <Tab value="shop" label="商店">
+          <Stack gap="sm">
+            {renderDevCard(false)}
+            <Card title={`${coatLabel(cfg.coat)}的商店`} description="每只宠物拥有独立的钱包与背包">
+              <Stack gap="sm">
+                {catalog.map(i => {
+                  const owned = wallet?.ownedAccessories.includes(i.id)
+                  const missing = i.price - (wallet?.coins ?? 0)
+                  return (
+                    <Stack key={i.id} gap="xs">
+                      <Row gap="xs" wrap>
+                        <Text weight="medium">{i.name}</Text>
+                        <Badge>{i.slot ? slots[i.slot] : `库存 ${wallet?.inventory[i.id]} · 体力 +${i.staminaGain}`}</Badge>
+                      </Row>
+                      <Button size="sm" disabled={locked || owned || missing > 0}
+                        onPress={() => transact(i.slot ? 'buy_accessory' : 'buy_food', cfg.coat, i.id)}>
+                        {owned ? '已拥有' : missing > 0 ? `${i.price} 币 · 还差 ${missing} 币` : `购买 · ${i.price} 币`}
+                      </Button>
+                    </Stack>
+                  )
+                })}
+              </Stack>
+            </Card>
+          </Stack>
+        </Tab>
+        <Tab value="dress" label="装扮">
+          <Stack gap="sm">
+            {renderDevCard(false)}
+            {Object.entries(slots).map(([slot, label]) => {
+              const owned = catalog.filter(i => i.slot === slot && wallet?.ownedAccessories.includes(i.id))
+              return (
+                <Card key={slot} title={label}>
+                  <Row gap="xs" wrap>
+                    {owned.length === 0 && <Text muted>可在商店选购</Text>}
+                    {owned.map(i => {
+                      const active = wallet?.equipped[slot] === i.id
+                      return (
+                        <Button key={i.id} size="sm" disabled={locked} variant={active ? 'solid' : 'outline'}
+                          onPress={() => transact(active ? 'unequip_slot' : 'equip_accessory', cfg.coat, i.id, slot)}>
+                          {`${active ? '摘下' : '穿戴'}${i.name}`}
+                        </Button>
+                      )
+                    })}
+                  </Row>
+                </Card>
+              )
+            })}
+            <Button disabled={locked || !outfit.length} onPress={() => transact('unequip_all', cfg.coat)}>全部卸下</Button>
+            {renderDevCard(true)}
+            <Row align="center">
+              <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
+                onPress={() => onVersionTap(devMode)}>
+                v1.6.0
               </Button>
-            ))}
-          </Row>
+            </Row>
+          </Stack>
+        </Tab>
+        <Tab value="settings" label="设置">
+          <Stack gap="sm">
+            <Card title="尺寸与偏好">
+              <Stack gap="sm">
+                <Row gap="xs">
+                  {SCALE_OPTIONS.map((item) => (
+                    <Button
+                      key={String(item.value)}
+                      variant={Math.abs(cfg.scale - item.value) < 1e-3 ? 'solid' : 'outline'}
+                      tone={Math.abs(cfg.scale - item.value) < 1e-3 ? 'accent' : 'neutral'}
+                      size="sm"
+                      disabled={busy}
+                      onPress={() => applyConfigPatch({ scale: item.value })}
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </Row>
 
-          <Switch
-            label="低功耗模式"
-            checked={Boolean(cfg.lowPower)}
-            disabled={busy}
-            onChange={(checked) => applyConfigPatch({ lowPower: checked })}
-          />
-          <Switch
-            label="保留系统指针"
-            checked={Boolean(cfg.keepPointer)}
-            disabled={busy}
-            onChange={(checked) => applyConfigPatch({ keepPointer: checked })}
-          />
-          <Switch
-            label="叫声气泡提醒"
-            checked={cfg.soundBubble !== false}
-            disabled={busy}
-            onChange={(checked) => applyConfigPatch({ soundBubble: checked })}
-          />
-        </Stack>
-      </Card>
+                <Switch
+                  label="低功耗模式"
+                  checked={Boolean(cfg.lowPower)}
+                  disabled={busy}
+                  onChange={(checked) => applyConfigPatch({ lowPower: checked })}
+                />
+                <Switch
+                  label="保留系统指针"
+                  checked={Boolean(cfg.keepPointer)}
+                  disabled={busy}
+                  onChange={(checked) => applyConfigPatch({ keepPointer: checked })}
+                />
+                <Switch
+                  label="叫声气泡提醒"
+                  checked={cfg.soundBubble !== false}
+                  disabled={busy}
+                  onChange={(checked) => applyConfigPatch({ soundBubble: checked })}
+                />
+              </Stack>
+            </Card>
+            {wallet && (
+              <Card title={`累计收益 · ${wallet.stats.totalEarnedCoins} 币`}>
+                <Stack gap="xs">
+                  <Text>{`营业保底 ${wallet.stats.totalWorkCoins} · Agent ${wallet.stats.totalTokenCoins}`}</Text>
+                  <Text size="xs" muted>
+                    营业每 5 分钟 +1 币（12 币/时）；Orca 每 10 万 Token +1 币（单次上限 8 币），无 Token 活跃每 60 秒最多 +1 币；DSH 每 1 万加权 Token +1 币（单步上限 5 币）。
+                  </Text>
+                </Stack>
+              </Card>
+            )}
+            {renderDevCard(true)}
+            <Row align="center">
+              <Button variant="ghost" tone="neutral" size="xs" disabled={busy}
+                onPress={() => onVersionTap(devMode)}>
+                v1.6.0
+              </Button>
+            </Row>
+          </Stack>
+        </Tab>
+      </Tabs>
     </Stack>
   )
 }

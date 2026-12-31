@@ -16,15 +16,54 @@ test('orca worker serves panel RPCs, runs commands, syncs statusBar, and passes 
       },
     },
     results: {
+      'agent.listSessions': { sessions: [], truncated: false },
       'workspace.list': { workspaces: [], truncated: false },
     },
   })
 
   const worker = await mountWorker(main, { host })
-  const initial = await worker.request('pet.getState') as { config: { mode: string; coat: string }; role: string }
+  const initial = await worker.request('pet.getState') as { config: { mode: string; coat: string }; role: string; economy: { current: { coins: number } } }
+  assert.equal(initial.economy.current.coins, 0)
+  await assert.rejects(() => worker.request('pet.economyAction', { type: 'earn_orca_activity' }), /invalid_action/)
+  await assert.rejects(() => worker.request('pet.economyAction', { type: 'buy_food', itemId: 'driedFish' }), /insufficient_coins/)
+  await assert.rejects(() => worker.request('pet.economyAction', { type: 'buy_food', itemId: 'cannedFood' }), /insufficient_coins/)
+  await assert.rejects(() => worker.request('pet.economyAction', { type: 'dev_add_coins', amount: 500 }), /dev_mode_disabled/)
   assert.equal(initial.role, 'leader')
   assert.equal(initial.config.mode, 'work')
   assert.equal(initial.config.coat, 'black')
+
+  // Dev sandbox mode lifecycle via worker RPC
+  await worker.request('pet.updateConfig', { devMode: true })
+  const devCoins = await worker.request('pet.economyAction', { type: 'dev_add_coins', amount: 500 }) as { economy: { current: { coins: number } } }
+  assert.equal(devCoins.economy.current.coins, 500)
+  const devUnlocked = await worker.request('pet.economyAction', { type: 'dev_unlock_all' }) as { economy: { current: { ownedAccessories: string[] } } }
+  assert.equal(devUnlocked.economy.current.ownedAccessories.length, 5)
+  const devFood = await worker.request('pet.economyAction', { type: 'dev_add_food' }) as { economy: { current: { inventory: Record<string, number> } } }
+  assert.deepEqual(devFood.economy.current.inventory, { driedFish: 3, freezeDried: 3, cannedFood: 3 })
+  const restored = await worker.request('pet.economyAction', { type: 'dev_exit_restore' }) as { config: { devMode: boolean }; economy: { current: { coins: number; ownedAccessories: string[] } } }
+  assert.equal(restored.config.devMode, false)
+  assert.equal(restored.economy.current.coins, 0)
+  assert.deepEqual(restored.economy.current.ownedAccessories, [])
+
+  // Antigravity-style working -> done with zero tokens earns 1 activity coin.
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-ag',
+    paneKey: 'pane-ag',
+    terminalId: 't-ag',
+    state: 'working',
+    receivedAt: 10,
+  })
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-ag',
+    paneKey: 'pane-ag',
+    terminalId: 't-ag',
+    state: 'done',
+    mainAgent: { state: 'done', outcome: 'success', stateStartedAt: 20 },
+    receivedAt: 20,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const afterAg = await worker.request('pet.getState') as { economy: { current: { coins: number } } }
+  assert.equal(afterAg.economy.current.coins, 1)
 
   const updated = await worker.request('pet.updateConfig', { coat: 'yuanbao', mode: 'play' }) as { config: { mode: string; coat: string } }
   assert.equal(updated.config.coat, 'yuanbao')

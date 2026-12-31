@@ -1,3 +1,4 @@
+import { isClientEconomyAction } from '../shared/economy.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,33 +42,21 @@ function formatStatusBarPayload(snapshot) {
   const cfg = snapshot.config ?? {}
   const coatName = COAT_LABELS[cfg.coat] ?? '萌宠'
   const state = snapshot.agentState?.state ?? 'idle'
-  let text = `萌宠 · ${coatName}`
+  const mode = { work: '营业', play: '玩耍', paused: '暂停' }[cfg.mode]
+  const text = `${coatName.split('·').pop()} · ${mode} · ${snapshot.economy?.current.coins ?? 0}币`
   let tone = 'neutral'
-
-  if (cfg.mode === 'paused') {
-    text = '萌宠 · 已暂停'
-    tone = 'neutral'
-  } else if (cfg.mode === 'play') {
-    text = `萌宠 · ${coatName}（玩耍模式）`
-    tone = 'success'
-  } else {
-    const label = STATE_SHORT_LABELS[state] ?? '空闲漫游'
-    text = `萌宠 · ${coatName}（${label}）`
-    if (state === 'waiting_approval') {
-      tone = 'warning'
-    } else if (state === 'error') {
-      tone = 'danger'
-    } else if (state === 'tool_running' || state === 'thinking' || state === 'streaming') {
-      tone = 'accent'
-    } else if (state === 'completed') {
-      tone = 'success'
-    }
+  if (cfg.mode === 'play') tone = 'success'
+  if (cfg.mode === 'work') {
+    if (state === 'waiting_approval') tone = 'warning'
+    else if (state === 'error') tone = 'danger'
+    else if (['tool_running', 'thinking', 'streaming'].includes(state)) tone = 'accent'
+    else if (state === 'completed') tone = 'success'
   }
 
   const trimmedText = text.length > 64 ? text.slice(0, 64) : text
   const leader = snapshot.leaderHostKind ? `Leader: ${snapshot.leaderHostKind.toUpperCase()}` : '连接中'
   const hostCount = Array.isArray(snapshot.hosts) ? snapshot.hosts.length : 1
-  const rawTooltip = `桌面萌宠（${leader} · ${hostCount} 个宿主在线）：点击切换 营业模式 / 玩耍模式 / 暂停`
+  const rawTooltip = `桌面萌宠 · ${STATE_SHORT_LABELS[state] ?? state}（${leader} · ${hostCount} 个宿主在线）：点击切换 营业模式 / 玩耍模式 / 暂停`
   const tooltip = rawTooltip.length > 256 ? rawTooltip.slice(0, 256) : rawTooltip
 
   return { id: STATUS_BAR_ITEM_ID, text: trimmedText, icon: 'bot', tone, tooltip }
@@ -119,6 +108,7 @@ export default function activate(orca) {
           lowPower: false,
           keepPointer: false,
           soundBubble: true,
+          devMode: false,
         },
         agentState: { state: 'idle', toolName: null, seq: 0, alertAcked: false },
         hosts: [],
@@ -153,6 +143,8 @@ export default function activate(orca) {
       role: snapshot.role,
       leaderHostId: snapshot.leaderHostId,
       config: snapshot.config,
+      economy: snapshot.economy,
+      stamina: snapshot.stamina,
       agentState: snapshot.agentState,
       hosts: snapshot.hosts,
       companionAlive: snapshot.companionAlive,
@@ -183,6 +175,8 @@ export default function activate(orca) {
 
   tracker = createOrcaAgentTracker(orca, {
     autoStart: false,
+    onEconomy: action => broker?.economyAction(action),
+    getConfig: () => broker?.getConfig(),
     onError: (err) => {
       orca?.log?.(`pet-cursor tracker error: ${err?.message ?? String(err)}`)
     },
@@ -263,6 +257,7 @@ export default function activate(orca) {
             lowPower: false,
             keepPointer: false,
             soundBubble: true,
+            devMode: false,
             ...rawLegacyConfig,
           }
           : {
@@ -273,6 +268,7 @@ export default function activate(orca) {
             lowPower: false,
             keepPointer: false,
             soundBubble: true,
+            devMode: false,
           },
         path: null,
       }
@@ -284,6 +280,7 @@ export default function activate(orca) {
         persistMigrated: true,
       })
 
+    let previous = loaded.config
     const mockComp = checkMode ? createCheckMockCompanion() : null
 
     broker = createCompanionBroker({
@@ -292,6 +289,7 @@ export default function activate(orca) {
       socketPath: explicitSocketPath,
       configPath: explicitConfigPath,
       persistConfig: !checkMode,
+      persistEconomy: !checkMode,
       initialConfig: loaded.config,
       initialAgentState: tracker.getState(),
       initialActiveCount: tracker.getActiveCount(),
@@ -303,10 +301,15 @@ export default function activate(orca) {
         dshHome: path.join(os.homedir(), '.pet-cursor'),
         onConfigChanged: callbacks.onConfigChanged,
         onAckAlert: callbacks.onAckAlert,
+        onStats: callbacks.onStats,
         onAliveChange: callbacks.onAliveChange,
         onUnexpectedExit: callbacks.onUnexpectedExit,
         onError: callbacks.onError,
       }),
+      onConfigChange: next => {
+        if (next.coat !== previous.coat || next.mode !== previous.mode) tracker?.resetUsageWindow()
+        previous = next
+      },
       onSnapshot: () => emitAll(),
       onAckAlert: (seq) => tracker?.ackAlert(seq),
       onError: (err) => {
@@ -322,6 +325,7 @@ export default function activate(orca) {
 
     await broker.start()
     if (disposed) return
+    tracker.startUsage()
     await tracker.reconcile()
     if (disposed) return
     emitAll()
@@ -366,6 +370,13 @@ export default function activate(orca) {
   if (typeof orca?.panels?.handle === 'function') {
     registerDisposable(orca.panels.handle('pet.getState', async () => {
       await readyPromise
+      return buildEnrichedSnapshot()
+    }))
+    registerDisposable(orca.panels.handle('pet.economyAction', async input => {
+      await readyPromise
+      if (!isClientEconomyAction(input) || !broker) throw new Error('invalid_action')
+      const result = await broker.economyAction(input)
+      if (!result.ok) throw new Error(result.error)
       return buildEnrichedSnapshot()
     }))
     registerDisposable(orca.panels.handle('pet.updateConfig', async (input) => {

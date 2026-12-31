@@ -32,11 +32,11 @@
 
 ### 安装插件
 
-1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.5.0.tgz`）。
+1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.6.0.tgz`）。
 2. 在 DeepSeek Harness Desktop 中通过本地插件安装 / 插件市场导入该 `.tgz`，或使用 CLI 安装：
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.5.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.6.0.tgz
 ```
 
 3. Orca Desktop 可直接通过本仓库（含根级 `orca-plugin.json` 与 `Assets/orca-icon.png`）安装，并可与 DeepSeek Harness 同时开启。
@@ -49,6 +49,25 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.5.0.tgz
 - **无缝故障接管**：关闭担任 Leader 的宿主时，存活 Follower 经 `120~220ms` 随机抖动退避后原地晋升接管并重拉伴侣；最后一个宿主关闭后伴侣随 EOF 自动退出并恢复系统指针，零常驻孤儿进程。
 - **共享 SSOT 配置**：统一持久化于 `~/.pet-cursor/config.json`（原子写 `tmp + rename`）。首次启动若不存在该文件，会自动迁移既有 `$DSH_HOME/pet-cursor.json` 或 Orca `storage` 配置。
 - **范围隔离**：单个宿主选择 `scope: "window"` 仅影响其本地窗口画布，不影响其他处于 `scope: "screen"` 的宿主。
+
+### 独立钱包、商店与投喂（v1.6.0）
+
+在 DSH 左下角或 Orca 右侧栏打开萌宠面板。**互动**可切换宠物与模式、查看体力和投喂，**商店**可购买，**装扮**可穿戴、替换或摘下，**设置**可查看累计收入明细。10 只宠物分别保有金币、零食库存、衣柜、穿搭和收入余数。只有当前出场的宠物获得收益，玩耍时仍可消费和投喂，暂停时冻结收益与消费。
+
+| 挂点或用途 | 商品与价格（币） | 规则 |
+| --- | --- | --- |
+| 头顶 | 圣诞帽 150、小皇冠 225 | 永久拥有，同槽二选一 |
+| 眼部 | 酷墨镜 125 | 可与头顶、颈部叠搭 |
+| 颈部 | 小领结 100、温暖围巾 188 | 永久拥有，同槽二选一（5 件套合计 788 币） |
+| 零食 | 香脆小鱼干 25、冻干肉肉条 50、美味罐头 60 | 可重复购买，每次消耗 1 份，分别恢复 35、75、90 点体力，上限 100 |
+
+投喂后会有 3.2 秒开心反馈，冻干肉肉条与美味罐头还能让翻肚休息中的宠物提前起身。美味罐头附带金色光环、跳跃爱心、星芒与飘香罐头豪华特效（不遮挡面部）。macOS 与窗口画布显示完整特效，Windows 原生版使用预烘焙坐姿或欢呼旋转。Windows 将 40 张饰品小图与逐帧挂点置于独立资源，未穿戴时直接复用原始帧。
+
+- **营业保底**由主宿主统一计时，累计 300 秒（5 分钟）获得 1 币（12 币/小时），单次最多计入 60 秒。
+- **DSH 用量**按输入、输出、推理、缓存写入、缓存读取分别乘以 1、3、2、0.5、0.1。每 10,000 加权有效 Token 获得 1 币，单步最多 5 币，保留最近 512 个去重键。
+- **Orca 用量**每 15 秒及完成或空闲时查询最近 50 个会话。初见会话仅登记水位，此后每新增 100,000（10 万）Token 获得 1 币，单次轮询最多 8 币。最近 200 个水位跨重启保留。同一工作区近 30 秒没有真实 Token 增量时，完成工具调用或会话由 `working` 正常转为 `done`/`idle` 可获得 1 币，全局 60 秒冷却（最多 1 币/分钟）。
+
+Orca 新增的 `history:read` 权限允许查询本机会话元数据，包括可能含首条消息片段的标题。插件仅提取会话 ID、工作区 ID 和 Token 总数用于结算，不保存标题或对话正文。接口不可用或权限被拒时保留营业保底和工具活动收入。账本独立存放于 `~/.pet-cursor/economy.json`，可通过 `PET_CURSOR_ECONOMY_PATH` 隔离测试。购买、穿脱和投喂立即原子保存，周期收益在 3 秒内合并保存，正常退出前写回。开发测试可在设置页 3 秒内连点底部版本号 `v1.6.0` 5 次或设置 `PET_CURSOR_DEV_MODE=1` 开启沙盒模式，开启时自动备份真实账本并在退出时支持无损还原。
 
 ### 客户端快捷面板说明
 
@@ -134,7 +153,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # 校验包体积（< 8 MiB 压缩 / < 64 MiB 解压）、路径长度（< 100 B）、无软硬链接及禁用生命周期脚本
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.5.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.6.0.tgz
 
 # Orca 插件只读门禁校验（validate / check / test）
 orca plugin validate . --json

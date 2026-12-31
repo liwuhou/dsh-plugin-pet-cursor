@@ -268,6 +268,11 @@
                 if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 else cat.trigger('idle');
             }
+            if (changed) {
+                equipped = {};
+                feedFx = null;
+                lastStamina = -1;
+            }
             coat = nextCoat;
             CatRigRef.coat = coat;
             CatClipsRef.animal = CatRigRef.animal;
@@ -298,6 +303,7 @@
             return true;
         }
 
+        let equipped = {}, feedFx = null, lastStamina = -1, nextStats = 0;
         let initializedBehavior = false;
         applyCoat(coat);
 
@@ -550,9 +556,31 @@
             lastSim = now - 16;
         }
 
+        function feed(action) {
+            if (!action || mode === 'paused' || (action.coat && action.coat !== coat)) return false;
+            const caps = { driedFish: 35, freezeDried: 75, cannedFood: 90 };
+            const gain = caps[action.itemId];
+            if (!gain) return false;
+            const rich = action.itemId === 'freezeDried' || action.itemId === 'cannedFood';
+            staminaPool?.feed(Math.min(gain, action.staminaGain ?? gain));
+            feedFx = {itemId: action.itemId, progress: 0};
+            if (rich && !draggingCat && cat) {
+                const waking = mode === 'play' ? playPacer?.wakeAfterSnack() : roam.wakeAfterSnack();
+                restPawPendingFlop = false;
+                if (waking || cat.state === 'bellyPant') cat.trigger('wake');
+                else if (!held && (mode === 'play' || effectiveState === 'idle')) cat.trigger('purr360');
+            }
+            nextStats = 0;
+            nextDraw = 0;
+            ensureLoop();
+            return true;
+        }
+
         function setConfig(cfg) {
             const c = cfg || {};
             if (c.coat != null) applyCoat(c.coat);
+            if (c.equipped) equipped = {...c.equipped};
+            if (c.mode === 'paused') feedFx = null;
             if (typeof c.scale === 'number' && c.scale > 0) {
                 scale = c.scale;
                 if (cat) cat.setScale(scale);
@@ -842,7 +870,7 @@
             ctx.translate(-x, -y);
             CatRigRef.coat = coat;
             CatClipsRef.animal = CatRigRef.animal;
-            CatRigRef.draw(ctx, pose, {x: dragX, y: footY, scale, view: [0, 0, vpWidth, vpHeight]});
+            CatRigRef.draw(ctx, pose, {accessories: equipped, feedFx, x: dragX, y: footY, scale, view: [0, 0, vpWidth, vpHeight]});
             ctx.restore();
             lastPoseState = 'dangling';
             emitPos(dragX, dragY - 6 * scale, 'dangling');
@@ -924,6 +952,18 @@
             if (mode === 'paused') return;
             const totalDt = Math.max(0.001, (now - lastSim) / 1000);
             lastSim = now;
+            if (feedFx) {
+                feedFx.progress += totalDt / 3.2;
+                if (feedFx.progress >= 1) feedFx = null;
+            }
+            if (staminaPool && now >= nextStats) {
+                nextStats = now + 500;
+                const value = Math.round(staminaPool.stamina);
+                if (lastStamina !== value) {
+                    lastStamina = value;
+                    onStatus({type: 'stamina', stamina: value, coat});
+                }
+            }
             CatRigRef.coat = coat;
             CatClipsRef.animal = CatRigRef.animal;
 
@@ -948,7 +988,7 @@
                     eyes: {lookX: pose.eyes.lookX, lookY: pose.eyes.lookY},
                     head: {yaw: pose.head.yaw, pitch: pose.head.pitch}
                 };
-                CatRigRef.draw(ctx, pose, {x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
+                CatRigRef.draw(ctx, pose, {accessories: equipped, feedFx, x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
                 ctx.restore();
                 lastPoseState = p.state;
                 const visualY = p.y - (p.state === 'sleep' ? 14 : 26) * scale;
@@ -1149,6 +1189,8 @@
             return {
                 mode,
                 coat,
+                equipped: {...equipped},
+                feedFx: feedFx && {...feedFx},
                 rigCoat: CatRigRef.coat,
                 rigAnimal: CatRigRef.animal,
                 clipsAnimal: CatClipsRef.animal,
@@ -1190,6 +1232,7 @@
             setLowPower,
             stopCat,
             setConfig,
+            feed,
             setAgentState,
             beginCatDrag,
             moveCatDrag,
@@ -1239,6 +1282,7 @@
             G.setLowPower = engine.setLowPower;
             G.stopCat = engine.stopCat;
             G.setConfig = engine.setConfig;
+            G.feedPet = engine.feed;
             G.setAgentState = engine.setAgentState;
             G.beginCatDrag = engine.beginCatDrag;
             G.moveCatDrag = engine.moveCatDrag;

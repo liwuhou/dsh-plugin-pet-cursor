@@ -32,11 +32,11 @@
 
 ### Install
 
-1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.5.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
+1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.6.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
 2. Install it in DeepSeek Harness Desktop via local plugin import / marketplace, or through the CLI:
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.5.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.6.0.tgz
 ```
 
 3. For Orca Desktop, load/install this repository directly using the root `orca-plugin.json` and `Assets/orca-icon.png`. Both hosts can run side by side.
@@ -49,6 +49,25 @@ When **Orca** and **DeepSeek Harness** run simultaneously, `src/shared/companion
 - **Seamless failover**: When the Leader host closes, a surviving Follower waits `120-220ms` jitter, promotes itself to Leader, and restarts the native companion with the latest config. When the last host exits, the companion restores the cursor on stdin EOF with zero orphaned processes.
 - **Shared SSOT config**: Persists atomically to `~/.pet-cursor/config.json` and automatically migrates legacy `$DSH_HOME/pet-cursor.json` or Orca storage on first run.
 - **Per-host scope**: Setting `scope: "window"` in one host only affects that host window and does not stop the native companion for other `scope: "screen"` hosts.
+
+### Wallets, shop and treats (v1.6.0)
+
+Open the DSH footer popover or the Orca sidebar. Use **Play** to switch modes or pets, check stamina and feed a treat. **Shop** lists prices, **Outfits** lets you equip or remove purchases, and **Settings** shows lifetime earnings. All 10 pets keep separate coins, fractional earnings, outfits and food. Only the active pet earns coins on duty. Play mode still allows shopping and feeding. Pausing freezes earning and spending.
+
+| Slot or use | Items and prices in coins | How it works |
+| --- | --- | --- |
+| Head | Santa Hat 150, Mini Crown 225 | Keep both and wear one at a time |
+| Eyes | Cool Shades 125 | Combine freely with head and neck accessories |
+| Neck | Bow Tie 100, Cozy Scarf 188 | Keep both and wear one at a time (788 total for all 5) |
+| Food | Crispy Treat 25, Freeze-Dried Snack 50, Gourmet Can 60 | Buy repeatedly and spend one serving to recover 35, 75, or 90 stamina, capped at 100 |
+
+Feeding triggers a 3.2-second happy reaction. Both Freeze-Dried Snack and Gourmet Can wake a pet from belly-up recovery early. Gourmet Can adds a golden halo, bouncing hearts, star sparkles, and a steaming miniature can off to the side without blocking the face. Native Windows uses a seated or spinning animation. A separate resource holds 40 accessory sprites and per-frame anchors, so unequipped pets keep their original frames.
+
+- **Base pay** accrues once across both hosts. Every 300 seconds (5 minutes) on duty earns 1 coin (12/hour). A single update counts at most 60 seconds.
+- **DSH usage** weights input, output, reasoning, cache writes and cache reads by 1, 3, 2, 0.5 and 0.1 respectively. Each 10,000 weighted tokens earns 1 coin, capped at 5 per step. The ledger remembers the last 512 event keys.
+- **Orca usage** checks the latest 50 sessions every 15 seconds and on completion or idle. The first observation sets a baseline. Each additional 100,000 tokens earns 1 coin, capped at 8 per poll. The latest 200 watermarks survive restarts. If the workspace had no token increase in the last 30 seconds, a completed tool call or a session transitioning from `working` to `done`/`idle` earns 1 coin on a 60-second global cooldown.
+
+The new Orca `history:read` permission allows access to local session metadata including titles, which can contain part of the first message. Only session IDs, workspace IDs and token totals are used for accounting. Titles and conversations are never stored by this plugin. When history access is unavailable or denied, base pay and tool activity still work. The leader atomically saves the ledger to `~/.pet-cursor/economy.json` (override with `PET_CURSOR_ECONOMY_PATH` for tests). Shopping, outfit changes and feeding save immediately. Earnings are batched for up to three seconds and flushed on shutdown. For testing, tap the `v1.6.0` version label 5 times within 3 seconds in Settings (or set `PET_CURSOR_DEV_MODE=1`) to enter Dev Sandbox Mode, which automatically backs up your real ledger for lossless restore on exit.
 
 ### Quick Popover & Orca Panel Settings
 
@@ -132,7 +151,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # Validate archive limits (< 8 MiB compressed, < 64 MiB unpacked, < 100 B paths, no links/lifecycle scripts)
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.5.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.6.0.tgz
 
 # Orca plugin read-only validation gates
 orca plugin validate . --json

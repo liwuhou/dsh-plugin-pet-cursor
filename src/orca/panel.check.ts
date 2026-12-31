@@ -15,6 +15,7 @@ export default defineCheck({
       },
     },
     results: {
+      'agent.listSessions': { sessions: [], truncated: false },
       'workspace.list': {
         workspaces: [],
         truncated: false,
@@ -35,6 +36,7 @@ export default defineCheck({
       },
     },
     results: {
+      'agent.listSessions': { sessions: [], truncated: false },
       'workspace.list': {
         workspaces: [
           {
@@ -103,6 +105,7 @@ export default defineCheck({
       ],
     },
     results: {
+      'agent.listSessions': { sessions: [], truncated: false },
       'workspace.list': {
         workspaces: [],
         truncated: false,
@@ -123,6 +126,7 @@ export default defineCheck({
       },
     },
     results: {
+      'agent.listSessions': { sessions: [], truncated: false },
       'workspace.list': {
         workspaces: [],
         truncated: false,

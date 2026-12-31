@@ -125,6 +125,91 @@
         ? t('fallback.macosBelow14')
         : t('fallback.nativeUnavailable')
 
+      var selection = React.useState('interact')
+      var tab = selection[0]
+      var tapTimes = React.useRef([])
+      var economy = snap.economy && snap.economy.coat === config.coat ? snap.economy : null
+      var wallet = economy && economy.current
+      var locked = busy || !wallet || config.mode === 'paused'
+      var devMode = Boolean(config.devMode)
+      var catalog = economy ? economy.catalog : []
+      var snacks = catalog.filter(function (item) { return item.staminaGain })
+      var stamina = config.scope === 'window' ? snap.windowStamina : snap.stamina
+      if (stamina == null) stamina = 100
+      function onVersionClick() {
+        if (busy || devMode) return
+        var now = Date.now()
+        var recent = tapTimes.current.filter(function (ts) { return now - ts <= 3000 })
+        recent.push(now)
+        if (recent.length >= 5) {
+          tapTimes.current = []
+          onPatch({ devMode: true })
+        } else {
+          tapTimes.current = recent
+        }
+      }
+      function name(item) { return t('coins') === '币' ? item.name : item.en }
+      function button(label, fn, disabled, active, key, testId) {
+        return h('button', {
+          key: key, type: 'button', disabled: disabled,
+          className: 'dsh-pet-cursor-option' + (active ? ' is-active' : ''),
+          'aria-pressed': active,
+          'data-testid': testId,
+          onClick: fn,
+        }, label)
+      }
+      function act(type, item, slot, extra) {
+        return function () {
+          var payload = Object.assign({ type: type, itemId: item && item.id, slot: slot, coat: config.coat }, extra || {})
+          props.onEconomy(payload)
+        }
+      }
+      function devTools(showExit) {
+        if (!devMode) return null
+        return h('div', { className: 'dsh-pet-cursor-dev-box', 'data-testid': 'pet-cursor-dev-box' },
+          h('strong', { className: 'dsh-pet-cursor-label' }, t('devTitle')),
+          showExit && economy && economy.hasDevBackup
+            ? h('small', { className: 'dsh-pet-cursor-label' }, t('devBackedUp'))
+            : null,
+          h('div', { className: 'dsh-pet-cursor-group' },
+            button(t('devAddCoins'), act('dev_add_coins', null, undefined, { amount: 500 }), busy || !wallet, false, 'dev-coins', 'pet-cursor-dev-add-coins'),
+            button(t('devUnlockAll'), act('dev_unlock_all'), busy || !wallet, false, 'dev-unlock', 'pet-cursor-dev-unlock-all'),
+            button(t('devAddFood'), act('dev_add_food'), busy || !wallet, false, 'dev-food', 'pet-cursor-dev-add-food'),
+            button(t('devResetPet'), act('dev_reset_pet'), busy || !wallet, false, 'dev-reset', 'pet-cursor-dev-reset-pet')),
+          showExit
+            ? h('div', { className: 'dsh-pet-cursor-group' },
+                button(t('devExitRestore'), act('dev_exit_restore'), busy, false, 'dev-restore', 'pet-cursor-dev-exit-restore'),
+                button(t('devExitKeep'), act('dev_exit_keep'), busy, false, 'dev-keep', 'pet-cursor-dev-exit-keep'))
+            : null)
+      }
+      function row(item, feed) {
+        var owned = wallet.ownedAccessories.includes(item.id)
+        var stock = wallet.inventory[item.id]
+        var need = item.price - wallet.coins
+        var detail = item.slot ? t(item.slot) : t('stock') + ' ' + stock + ' · +' + item.staminaGain + ' ' + t('stamina')
+        var price = item.price + t('coins')
+        var label = feed ? t('feed') : (owned ? t('owned') : (need > 0 ? price : t('buy') + ' ' + price))
+        if (!feed && !owned && need > 0) detail += ' · ' + t('low') + ' ' + need
+        return h('div', { key: item.id, className: 'dsh-pet-cursor-row' },
+          h('span', null, name(item), h('small', null, detail)),
+          button(label, act(feed ? 'feed_pet' : (item.slot ? 'buy_accessory' : 'buy_food'), item),
+            locked || (feed ? !stock : owned || need > 0)))
+      }
+      function slotGroup(slot) {
+        var items = catalog.filter(function (i) { return i.slot === slot && wallet.ownedAccessories.includes(i.id) })
+        return h('div', { className: 'dsh-pet-cursor-section', key: slot },
+          h('strong', { className: 'dsh-pet-cursor-label' }, t(slot)),
+          h('div', { className: 'dsh-pet-cursor-group' },
+            items.length ? items.map(function (item) {
+              var on = wallet.equipped[slot] === item.id
+              return button(name(item) + (on ? ' · ' + t('takeOff') : ''),
+                act(on ? 'unequip_slot' : 'equip_accessory', item, slot), locked, on, item.id)
+            }) : button(t('empty'), function () { selection[1]('shop') }, false)))
+      }
+      var delta = snap.delta && Date.now() - snap.delta.at < 1800 ? snap.delta : null
+      var outfit = catalog.filter(function (i) { return i.slot && wallet.equipped[i.slot] === i.id }).map(name)
+      var stats = wallet && wallet.stats
+
       return h(
         'div',
         {
@@ -143,7 +228,9 @@
           h(
             'div',
             { className: 'dsh-pet-cursor-title-wrap' },
-            h('span', { className: 'dsh-pet-cursor-title' }, t('title')),
+            h('span', { className: 'dsh-pet-cursor-title' },
+              t(coatKey(config.coat)),
+              devMode ? h('span', { className: 'dsh-pet-cursor-dev-badge', 'data-testid': 'pet-cursor-dev-badge' }, 'DEV') : null),
             h(
               'span',
               {
@@ -168,84 +255,118 @@
             '×'
           )
         ),
+        h('div', { className: 'dsh-pet-cursor-wallet' },
+          h('strong', { className: 'dsh-pet-cursor-balance', 'aria-live': 'polite' },
+            wallet ? wallet.coins + t('coins') : '…',
+            delta && h('span', { key: delta.at, className: 'dsh-pet-cursor-delta' }, (delta.value > 0 ? '+' : '') + delta.value)),
+          h('span', null, t('stamina') + ' ' + stamina + '%'),
+          h('progress', { 'aria-label': t('stamina'), value: stamina, max: 100 }),
+          outfit.length > 0 && h('small', null, outfit.join(' · '))),
+        h('div', { className: 'dsh-pet-cursor-tabs' },
+          ['interact', 'shop', 'dress', 'settings'].map(function (id) {
+            return button(t(id), function () { selection[1](id) }, false, tab === id, id)
+          })),
         props.error
           ? h('p', { className: 'dsh-pet-cursor-error', role: 'alert' }, t('error.saveFailed'))
           : null,
-        h(SegmentedGroup, {
-          label: t('section.mode'),
-          value: config.mode,
-          disabled: busy,
-          testIdPrefix: 'pet-cursor-mode',
-          options: MODE_OPTIONS.map(function (mode) {
-            return { value: mode, label: t(modeKey(mode)) }
-          }),
-          onSelect: function (mode) { onPatch({ mode: mode }) },
-        }),
-        h(SegmentedGroup, {
-          label: t('section.coat'),
-          value: config.coat,
-          disabled: busy,
-          grid: true,
-          testIdPrefix: 'pet-cursor-coat',
-          options: COAT_OPTIONS.map(function (coat) {
-            return { value: coat, label: t(coatKey(coat)) }
-          }),
-          onSelect: function (coat) { onPatch({ coat: coat }) },
-        }),
-        h(SegmentedGroup, {
-          label: t('section.scale'),
-          value: config.scale,
-          disabled: busy,
-          testIdPrefix: 'pet-cursor-scale',
-          options: SCALE_OPTIONS.map(function (scale) {
-            return { value: scale, label: t(scaleKey(scale)) }
-          }),
-          onSelect: function (scale) { onPatch({ scale: scale }) },
-        }),
-        h(SegmentedGroup, {
-          label: t('section.scope'),
-          value: config.scope,
-          disabled: busy,
-          testIdPrefix: 'pet-cursor-scope',
-          options: SCOPE_OPTIONS.map(function (scope) {
-            var disabled = scope === 'screen' && !nativeSupported
-            return {
-              value: scope,
-              label: t(scopeKey(scope)),
-              disabled: disabled,
-              title: disabled ? fallbackText : undefined,
-            }
-          }),
-          onSelect: function (scope) { onPatch({ scope: scope }) },
-        }),
-        !nativeSupported
-          ? h('p', { className: 'dsh-pet-cursor-notice', 'data-testid': 'pet-cursor-fallback-notice' }, fallbackText)
-          : null,
-        h(
-          'div',
-          { className: 'dsh-pet-cursor-toggles' },
-          h(ToggleRow, {
-            label: t('toggle.lowPower'),
-            checked: config.lowPower,
+        tab === 'interact' && h('div', { className: 'dsh-pet-cursor-body' },
+          h(SegmentedGroup, {
+            label: t('section.mode'),
+            value: config.mode,
             disabled: busy,
-            testId: 'pet-cursor-lowPower',
-            onChange: function (val) { onPatch({ lowPower: val }) },
+            testIdPrefix: 'pet-cursor-mode',
+            options: MODE_OPTIONS.map(function (mode) {
+              return { value: mode, label: t(modeKey(mode)) }
+            }),
+            onSelect: function (mode) { onPatch({ mode: mode }) },
           }),
-          h(ToggleRow, {
-            label: t('toggle.keepPointer'),
-            checked: config.keepPointer,
+          h(SegmentedGroup, {
+            label: t('section.coat'),
+            value: config.coat,
             disabled: busy,
-            testId: 'pet-cursor-keepPointer',
-            onChange: function (val) { onPatch({ keepPointer: val }) },
+            grid: true,
+            testIdPrefix: 'pet-cursor-coat',
+            options: COAT_OPTIONS.map(function (coat) {
+              var account = economy && economy.pets[coat]
+              return { value: coat, label: t(coatKey(coat)) + (account ? ' · ' + account.coins : '') }
+            }),
+            onSelect: function (coat) { onPatch({ coat: coat }) },
           }),
-          h(ToggleRow, {
-            label: t('toggle.soundBubble'),
-            checked: config.soundBubble,
+          snacks.map(function (item) { return row(item, true) })),
+        tab === 'shop' && h('div', { className: 'dsh-pet-cursor-body' },
+          devTools(false),
+          catalog.map(function (item) { return row(item, false) })),
+        tab === 'dress' && wallet && h('div', { className: 'dsh-pet-cursor-body' },
+          devTools(false),
+          ['head', 'eyes', 'neck'].map(slotGroup),
+          button(t('clear'), act('unequip_all'), locked || !outfit.length)),
+        tab === 'settings' && h('div', { className: 'dsh-pet-cursor-body' },
+          h(SegmentedGroup, {
+            label: t('section.scale'),
+            value: config.scale,
             disabled: busy,
-            testId: 'pet-cursor-soundBubble',
-            onChange: function (val) { onPatch({ soundBubble: val }) },
-          })
-        )
+            testIdPrefix: 'pet-cursor-scale',
+            options: SCALE_OPTIONS.map(function (scale) {
+              return { value: scale, label: t(scaleKey(scale)) }
+            }),
+            onSelect: function (scale) { onPatch({ scale: scale }) },
+          }),
+          h(SegmentedGroup, {
+            label: t('section.scope'),
+            value: config.scope,
+            disabled: busy,
+            testIdPrefix: 'pet-cursor-scope',
+            options: SCOPE_OPTIONS.map(function (scope) {
+              var disabled = scope === 'screen' && !nativeSupported
+              return {
+                value: scope,
+                label: t(scopeKey(scope)),
+                disabled: disabled,
+                title: disabled ? fallbackText : undefined,
+              }
+            }),
+            onSelect: function (scope) { onPatch({ scope: scope }) },
+          }),
+          !nativeSupported
+            ? h('p', { className: 'dsh-pet-cursor-notice', 'data-testid': 'pet-cursor-fallback-notice' }, fallbackText)
+            : null,
+          h(
+            'div',
+            { className: 'dsh-pet-cursor-toggles' },
+            h(ToggleRow, {
+              label: t('toggle.lowPower'),
+              checked: config.lowPower,
+              disabled: busy,
+              testId: 'pet-cursor-lowPower',
+              onChange: function (val) { onPatch({ lowPower: val }) },
+            }),
+            h(ToggleRow, {
+              label: t('toggle.keepPointer'),
+              checked: config.keepPointer,
+              disabled: busy,
+              testId: 'pet-cursor-keepPointer',
+              onChange: function (val) { onPatch({ keepPointer: val }) },
+            }),
+            h(ToggleRow, {
+              label: t('toggle.soundBubble'),
+              checked: config.soundBubble,
+              disabled: busy,
+              testId: 'pet-cursor-soundBubble',
+              onChange: function (val) { onPatch({ soundBubble: val }) },
+            })
+          ),
+          stats && h('div', { className: 'dsh-pet-cursor-label' },
+            t('earnings') + ' ' + stats.totalEarnedCoins + ' · ' + t('work') + ' ' + stats.totalWorkCoins + ' · ' + t('tokens') + ' ' + stats.totalTokenCoins),
+          h('p', { className: 'dsh-pet-cursor-notice' }, t('earnRules')),
+          devTools(true),
+          h('button', {
+            type: 'button',
+            className: 'dsh-pet-cursor-version',
+            'data-testid': 'pet-cursor-version',
+            disabled: busy,
+            onClick: onVersionClick,
+          }, 'v1.6.0'))
+
       )
     }
 
@@ -349,6 +470,7 @@
             panelRef: panelRef,
             style: { left: position.left + 'px', bottom: position.bottom + 'px' },
             onClose: function () { close(true) },
+            onEconomy: props.onEconomy,
             onPatch: function (patch) { onUpdateConfig(patch) },
           })
         : null

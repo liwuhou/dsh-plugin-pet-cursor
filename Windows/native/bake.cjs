@@ -925,6 +925,94 @@ function quantizeWithAutoFallback(plan, rawStrips, opts) {
   return res;
 }
 
+// At pure profile only the near lens is visible. Its centre follows the
+// shortened eye line, but its arm stays perpendicular to projected skull up.
+function collectSockets(s, coat) {
+  const sockets = CatAccessories.resolveSockets(s, coat);
+  const eyes = sockets.eyes;
+  if (Math.abs(Math.round(eyes.yaw * 4 / Math.PI)) === 2) {
+    const right = CatRig.project(s.headAxes.x);
+    const up = CatRig.project(s.headAxes.y);
+    const unit = Math.hypot(right.x, right.y, right.depth);
+    const shift = -Math.sign(eyes.yaw) * 9 * eyes.scale / unit;
+    eyes.x += shift * right.x;
+    eyes.y += shift * right.y;
+    eyes.angle = Math.atan2(up.x, -up.y);
+  }
+  return sockets;
+}
+
+// Executed unchanged by both the Canvas and the browser backend. A scarf
+// sprite stores rear and front in two vertically stacked cells, one pivot.
+function renderAccessories(ctx, size, origin, scale, crop) {
+  const items = [];
+  for (const id of ['santaHat', 'crown', 'sunglasses', 'bowtie', 'scarf']) {
+    for (let d = 0; d < 8; d++) {
+      const layers = (id === 'scarf' ? ['back', 'front'] : ['both']).map(layer => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, size, size);
+        ctx.save();
+        ctx.translate(origin, origin);
+        CatAccessories.drawStandalone(ctx, id, d * Math.PI / 4, scale, layer);
+        ctx.restore();
+        return crop(items.length, id + ':' + d);
+      });
+      const xOff = Math.min(...layers.map(l => l.xOff));
+      const yOff = Math.min(...layers.map(l => l.yOff));
+      const w = Math.max(...layers.map(l => l.xOff + l.w)) - xOff;
+      const h = Math.max(...layers.map(l => l.yOff + l.h)) - yOff;
+      const rgba = new Uint8Array(w * h * layers.length * 4);
+      layers.forEach((l, i) => {
+        for (let y = 0; y < l.h; y++) {
+          rgba.set(l.rgba.subarray(y * l.w * 4, (y + 1) * l.w * 4),
+            ((i * h + y + l.yOff - yOff) * w + l.xOff - xOff) * 4);
+        }
+      });
+      items.push({ idx: items.length, xOff, yOff, w, h: h * layers.length, rgba });
+    }
+  }
+  return items;
+}
+
+function encodeAccessories(plan, sockets, sprites) {
+  if (sprites.length !== 40 || sockets.length !== plan.ballFrameStart) throw Error('Incomplete accessories');
+  // ACC1, uint16 version, flags (split scarf), uint32 frameCount, spriteCount.
+  const index = 16 + plan.totalFrames * 24;
+  const header = Buffer.alloc(index + sprites.length * 16);
+  header.write('ACC1');
+  header.writeUInt16LE(1, 4);
+  header.writeUInt16LE(1, 6);
+  header.writeUInt32LE(plan.totalFrames, 8);
+  header.writeUInt32LE(sprites.length, 12);
+  for (let i = 0; i < sockets.length; i++) {
+    ['head', 'eyes', 'neck'].forEach((slot, j) => {
+      const { x, y, angle, scale, visible, inFront, yaw } = sockets[i][slot];
+      if (![x, y, angle, scale, yaw].every(Number.isFinite) || scale <= 0) throw Error('Invalid socket ' + i);
+      const offset = 16 + i * 24 + j * 8;
+      header.writeInt16LE(Math.round(x * RENDER_SCALE), offset);
+      header.writeInt16LE(Math.round(y * RENDER_SCALE), offset + 2);
+      header.writeInt16LE(Math.round(angle * 1800 / Math.PI), offset + 4);
+      header.writeUInt8(Math.round(scale * 64), offset + 6);
+      const dir = Math.round(yaw * 4 / Math.PI) & 7;
+      header.writeUInt8((visible ? 1 : 0) | (inFront ? 2 : 0) | (dir << 2), offset + 7);
+    });
+  }
+  let pos = header.length;
+  const pngs = sprites.map((sprite, i) => {
+    const { png } = encodeStripPng([sprite], 48);
+    const off = index + i * 16;
+    header.writeUInt32LE(pos, off);
+    header.writeUInt32LE(png.length, off + 4);
+    header.writeInt16LE(sprite.xOff, off + 8);
+    header.writeInt16LE(sprite.yOff, off + 10);
+    header.writeUInt16LE(sprite.w, off + 12);
+    header.writeUInt16LE(sprite.h, off + 14);
+    pos += png.length;
+    return png;
+  });
+  return Buffer.concat([header, ...pngs]);
+}
+
 function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
   const { createCanvas } = canvasMod;
   const { CatRig, CatClips } = rigInfo;
@@ -935,6 +1023,7 @@ function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
   yarn.b.x = yarn.b.z = 0;
 
   const rawStrips = new Array(plan.totalStrips);
+  const sockets = [];
   for (const strip of plan.strips) {
     const rendered = new Array(strip.jobs.length);
     for (let i = 0; i < strip.jobs.length; i++) {
@@ -955,7 +1044,7 @@ function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
         const pose = job.key === 'stretch' ? CatClips.stretchAt(t, 24) : c.pose(t, yaw);
         pose.root.yaw += yaw;
         if (job.key === 'sleep' || job.key === 'dangling') pose.fx.phase = t;
-        CatRig.draw(ctx, pose, { coat: job.coat });
+        sockets[job.idx] = collectSockets(CatRig.draw(ctx, pose, { coat: job.coat }), job.coat);
       } else {
         const b = yarn.b;
         yarn.carry(b.x + (TAU * b.r) / job.n, 0, 1 / 60);
@@ -973,7 +1062,9 @@ function bakeWithCanvas(canvasMod, plan, opts, rigInfo) {
     }
     rawStrips[strip.stripId] = rendered;
   }
-  return quantizeWithAutoFallback(plan, rawStrips, opts);
+  const sprites = renderAccessories(ctx, CANVAS_SIZE, CANVAS_ORIGIN, RENDER_SCALE, (idx, label) =>
+    cropFromImageData(ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE).data, CANVAS_SIZE, CANVAS_ORIGIN, idx, label));
+  return { ...quantizeWithAutoFallback(plan, rawStrips, opts), accessories: encodeAccessories(plan, sockets, sprites) };
 }
 
 function buildBrowserHtml(catJs, yarnJs, plan) {
@@ -995,6 +1086,9 @@ function buildBrowserHtml(catJs, yarnJs, plan) {
 <script>
 (async () => {
   const CFG = ${JSON.stringify(cfg)};
+  const sockets = [];
+  ${collectSockets.toString()}
+  ${renderAccessories.toString()}
   const TAU = Math.PI * 2;
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -1090,7 +1184,7 @@ function buildBrowserHtml(catJs, yarnJs, plan) {
           const pose = job.key === 'stretch' ? CatClips.stretchAt(t, 24) : c.pose(t, yaw);
           pose.root.yaw += yaw;
           if (job.key === 'sleep' || job.key === 'dangling') pose.fx.phase = t;
-          CatRig.draw(ctx, pose, { coat: job.coat });
+          sockets[job.idx] = collectSockets(CatRig.draw(ctx, pose, { coat: job.coat }), job.coat);
           label = job.coat + '_' + job.key + '_d' + job.d + '_f' + job.f;
         } else {
           const b = yarn.b;
@@ -1109,7 +1203,9 @@ function buildBrowserHtml(catJs, yarnJs, plan) {
       const res = await fetch('/strip', { method: 'POST', body: packStrip(strip.stripId, items) });
       if (!res.ok) throw new Error('/strip failed: ' + res.status);
     }
-    await postJson('/done', { strips: CFG.strips.length });
+    const sprites = renderAccessories(ctx, CFG.canvasSize, CFG.origin, CFG.scale, crop);
+    await fetch('/sprites', { method: 'POST', body: packStrip(-1, sprites) });
+    await postJson('/done', { strips: CFG.strips.length, sockets });
   } catch (err) {
     await postJson('/error', { message: String(err && err.stack ? err.stack : err) }).catch(() => {});
   }
@@ -1152,6 +1248,7 @@ async function captureBrowserStrips(browserPath, plan) {
   const html = buildBrowserHtml(catJs, yarnJs, plan);
   const rawStrips = new Array(plan.totalStrips);
   let receivedStrips = 0;
+  let sprites, sockets;
   let resolveDone;
   let rejectDone;
   const donePromise = new Promise((res, rej) => {
@@ -1183,7 +1280,13 @@ async function captureBrowserStrips(browserPath, plan) {
         rejectDone(new Error(`Browser baker error: ${parsed.message}`));
         return;
       }
+      if (req.method === 'POST' && req.url === '/sprites') {
+        sprites = unpackStrip(await readRequestBody(req)).items;
+        res.end('{}');
+        return;
+      }
       if (req.method === 'POST' && req.url === '/done') {
+        sockets = JSON.parse((await readRequestBody(req)).toString()).sockets;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         resolveDone();
@@ -1237,7 +1340,7 @@ async function captureBrowserStrips(browserPath, plan) {
     if (receivedStrips !== plan.totalStrips) {
       throw new Error(`Incomplete strip set: received=${receivedStrips}, expected=${plan.totalStrips}`);
     }
-    return rawStrips;
+    return { rawStrips, sprites, sockets };
   } finally {
     finished = true;
     if (timer) clearTimeout(timer);
@@ -1252,8 +1355,8 @@ async function captureBrowserStrips(browserPath, plan) {
 }
 
 async function bakeWithBrowser(browserPath, plan, opts) {
-  const rawStrips = await captureBrowserStrips(browserPath, plan);
-  return quantizeWithAutoFallback(plan, rawStrips, opts);
+  const { rawStrips, sprites, sockets } = await captureBrowserStrips(browserPath, plan);
+  return { ...quantizeWithAutoFallback(plan, rawStrips, opts), accessories: encodeAccessories(plan, sockets, sprites) };
 }
 
 function writeAndReport(outDir, plan, res, opts, CatRig) {
@@ -1332,6 +1435,8 @@ function writeAndReport(outDir, plan, res, opts, CatRig) {
   }
 
   fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'accessories.bin'), res.accessories);
+  console.log('ACC1 accessories.bin:', res.accessories.length, 'bytes');
   fs.writeFileSync(path.join(outDir, 'frames.bin'), framesBin);
   fs.writeFileSync(path.join(outDir, 'clips.h'), plan.header);
   console.log(`BUDGET PASS: wrote ${path.join(outDir, 'frames.bin')} and ${path.join(outDir, 'clips.h')}`);
@@ -1392,6 +1497,8 @@ module.exports = {
   buildPlan,
   assertRigContract,
   encodeStripPng,
+  encodeAccessories,
+  renderAccessories,
   decodeIndexedPng,
   inspectMeowBubbleFrame,
   assertMeowStripBubbleText,

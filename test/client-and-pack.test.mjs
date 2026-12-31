@@ -442,7 +442,7 @@ test('client.js registration contract, locale parity (10 pets & 7 states), and C
 })
 
 test('quick-popover.js renders all 10 pets in 2x5 grid, 3 modes, 3 scales, 2 scopes, toggles, and macOS < 14 notice', () => {
-  const { React } = createFakeReact()
+  const { React, reset } = createFakeReact()
   const sandbox = { globalThis: null, module: { exports: {} } }
   sandbox.globalThis = sandbox
   vm.createContext(sandbox)
@@ -453,7 +453,7 @@ test('quick-popover.js renders all 10 pets in 2x5 grid, 3 modes, 3 scales, 2 sco
   const { QuickPopoverPanel } = sandbox.module.exports.createQuickPopover({ React, ReactDOM: null })
 
   const patches = []
-  const tree = QuickPopoverPanel({
+  const render = () => QuickPopoverPanel({
     t: (k) => k,
     dialogId: 'd1',
     busy: false,
@@ -467,7 +467,7 @@ test('quick-popover.js renders all 10 pets in 2x5 grid, 3 modes, 3 scales, 2 sco
     onClose() {},
     onPatch(p) { patches.push(p) },
   })
-  const nodes = collectNodes(tree)
+  const nodes = collectNodes(render())
   for (const coat of ALL_COATS) {
     const btn = nodes.find((n) => n.props?.['data-testid'] === `pet-cursor-coat-${coat}`)
     assert.ok(btn, `missing coat button for ${coat}`)
@@ -483,14 +483,85 @@ test('quick-popover.js renders all 10 pets in 2x5 grid, 3 modes, 3 scales, 2 sco
   assert.ok(String(coatGroup.props.className).includes('is-grid'), `expected is-grid class, got ${coatGroup.props.className}`)
   assert.equal(String(coatGroup.props.className).includes('is-grid-3'), false, `expected 2x5 grid without is-grid-3, got ${coatGroup.props.className}`)
 
-  const screenBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-scope-screen')
+  nodes.find(n => n.type === 'button' && n.children.includes('settings')).props.onClick()
+  reset()
+  const settings = collectNodes(render())
+  const screenBtn = settings.find((n) => n.props?.['data-testid'] === 'pet-cursor-scope-screen')
   assert.equal(screenBtn.props.disabled, true)
-  const notice = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-fallback-notice')
+  const notice = settings.find((n) => n.props?.['data-testid'] === 'pet-cursor-fallback-notice')
   assert.ok(notice)
   assert.ok(notice.children.includes('fallback.macosBelow14'))
+  assert.ok(settings.some((n) => n.children?.includes?.('earnRules')))
+  // 5 taps on hidden version label unlocks devMode
+  const versionBtn = settings.find((n) => n.props?.['data-testid'] === 'pet-cursor-version')
+  assert.ok(versionBtn)
+  for (let i = 0; i < 5; i++) versionBtn.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(patches.at(-1))), { devMode: true })
 })
 
-test('v1.5.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host and native manifests, and ships valid orca-icon.png', () => {
+test('quick-popover.js renders 3 snacks (25/50/60), earnRules in zh/en, and Dev Sandbox tools when devMode=true', () => {
+  const { React, reset } = createFakeReact()
+  const sandbox = { globalThis: null, module: { exports: {} } }
+  sandbox.globalThis = sandbox
+  vm.createContext(sandbox)
+  vm.runInContext(
+    fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'client', 'quick-popover.js'), 'utf8'),
+    sandbox
+  )
+  const { QuickPopoverPanel } = sandbox.module.exports.createQuickPopover({ React, ReactDOM: null })
+  const actions = []
+  const snapshot = {
+    config: { mode: 'work', scope: 'window', coat: 'wubai', scale: 0.78, lowPower: false, keepPointer: false, soundBubble: true, devMode: true },
+    agentState: { state: 'idle' },
+    nativeSupported: true,
+    stamina: 50,
+    economy: {
+      coat: 'wubai',
+      hasDevBackup: true,
+      pets: Object.fromEntries(ALL_COATS.map((id) => [id, { coins: id === 'wubai' ? 100 : 0, equipped: {} }])),
+      catalog: [
+        { id: 'driedFish', name: '香脆小鱼干', en: 'Crispy Treat', price: 25, staminaGain: 35 },
+        { id: 'freezeDried', name: '冻干肉肉条', en: 'Freeze-Dried Snack', price: 50, staminaGain: 75 },
+        { id: 'cannedFood', name: '美味罐头', en: 'Gourmet Can', price: 60, staminaGain: 90 },
+      ],
+      current: {
+        coins: 100, ownedAccessories: [], equipped: { head: null, eyes: null, neck: null },
+        inventory: { driedFish: 1, freezeDried: 1, cannedFood: 1 },
+        stats: { totalEarnedCoins: 100, totalWorkCoins: 20, totalTokenCoins: 80 },
+      },
+    },
+  }
+  const render = () => QuickPopoverPanel({
+    t: (k) => k === 'coins' ? '币' : k,
+    dialogId: 'd-dev',
+    busy: false,
+    error: false,
+    snapshot,
+    onClose() {},
+    onPatch() {},
+    onEconomy(a) { actions.push(a) },
+  })
+  let nodes = collectNodes(render())
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-badge'))
+  assert.ok(nodes.some((n) => n.children?.includes?.('美味罐头')))
+  nodes.find((n) => n.type === 'button' && n.children.includes('settings')).props.onClick()
+  reset()
+  nodes = collectNodes(render())
+  assert.ok(nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-box'))
+  assert.ok(nodes.some((n) => n.children?.includes?.('devBackedUp')))
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-add-coins').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-unlock-all').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-add-food').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-reset-pet').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-exit-restore').props.onClick()
+  nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-dev-exit-keep').props.onClick()
+  assert.deepEqual(actions.map((a) => a.type), [
+    'dev_add_coins', 'dev_unlock_all', 'dev_add_food', 'dev_reset_pet', 'dev_exit_restore', 'dev_exit_keep',
+  ])
+  assert.equal(actions[0].amount, 500)
+})
+
+test('v1.6.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host and native manifests, and ships valid orca-icon.png', () => {
   const { React } = createFakeReact()
   let registered = null
   const clientSandbox = {
@@ -567,15 +638,15 @@ test('v1.5.0 On Duty / 营业模式 display label keeps underlying work keys, al
   assert.ok(cppSrc.includes('if (s == "work")'))
 
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.5.0')
+  assert.equal(pkg.version, '1.6.0')
   const orcaManifest = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'orca-plugin.json'), 'utf8'))
   assert.equal(orcaManifest.manifestVersion, 2)
   assert.equal(orcaManifest.id, 'pet-cursor')
-  assert.equal(orcaManifest.version, '1.5.0')
+  assert.equal(orcaManifest.version, '1.6.0')
   assert.equal(orcaManifest.icon, 'Assets/orca-icon.png')
   assert.deepEqual(
     orcaManifest.capabilities.map((c) => c.kind),
-    ['agent:read', 'workspace:read', 'storage:own']
+    ['agent:read', 'workspace:read', 'history:read', 'storage:own']
   )
   assert.deepEqual(
     orcaManifest.contributes.commands.map((c) => c.id),
@@ -583,20 +654,20 @@ test('v1.5.0 On Duty / 营业模式 display label keeps underlying work keys, al
   )
 
   const plist = fs.readFileSync(path.join(PACKAGE_ROOT, 'Info.plist'), 'utf8')
-  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.5\.0<\/string>/)
-  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>5<\/string>/)
+  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.6\.0<\/string>/)
+  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>6<\/string>/)
   const rc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'app.rc'), 'utf8')
-  assert.ok(rc.includes('FILEVERSION 1,5,0,0'))
-  assert.ok(rc.includes('PRODUCTVERSION 1,5,0,0'))
-  assert.ok(rc.includes('VALUE "FileVersion", "1.5.0"'))
-  assert.ok(rc.includes('VALUE "ProductVersion", "1.5.0"'))
+  assert.ok(rc.includes('FILEVERSION 1,6,0,0'))
+  assert.ok(rc.includes('PRODUCTVERSION 1,6,0,0'))
+  assert.ok(rc.includes('VALUE "FileVersion", "1.6.0"'))
+  assert.ok(rc.includes('VALUE "ProductVersion", "1.6.0"'))
 
   const hostSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'index.mjs'), 'utf8')
   assert.equal(hostSrc.includes("'1.4.0'"), false)
-  assert.ok(hostSrc.includes("'1.5.0'"))
+  assert.ok(hostSrc.includes("'1.6.0'"))
   const ncSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'native-companion.mjs'), 'utf8')
   assert.equal(ncSrc.includes("version = '1.4.0'"), false)
-  assert.ok(ncSrc.includes("version = '1.5.0'"))
+  assert.ok(ncSrc.includes("version = '1.6.0'"))
 
   // Verify Assets/orca-icon.png is a valid 256x256 PNG strictly < 64 KiB
   const iconBuf = fs.readFileSync(path.join(PACKAGE_ROOT, 'Assets', 'orca-icon.png'))
@@ -679,6 +750,14 @@ test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 10 coat
     assert.equal(sandbox.CatRig.getBubbleWord(coat, true), EXPECTED_ANIMALS[coat].bubble)
   }
 
+  await stage.applyConfig({ coat: 'wubai', equipped: { head: 'crown', eyes: null, neck: 'scarf' } })
+  stage.applyAction({ name: 'feed', coat: 'wubai', itemId: 'driedFish', staminaGain: 35 })
+  assert.equal(stage.getEngine().getTestState().equipped.neck, 'scarf')
+  assert.equal(stage.getEngine().getTestState().feedFx.itemId, 'driedFish')
+  stage.applyAction({ name: 'feed', coat: 'wubai', itemId: 'cannedFood', staminaGain: 90 })
+  assert.equal(stage.getEngine().getTestState().feedFx.itemId, 'cannedFood')
+  await stage.applyConfig({ coat: 'orange', equipped: {} })
+
   // Work mode click-to-pet acknowledges waiting_approval alert
   stage.applyAgentState({ state: 'waiting_approval', toolName: 'bash', seq: 55 })
   const hitbox = doc.body.children[0].children[2]
@@ -717,7 +796,7 @@ test('scripts/verify-pack.mjs passes valid tgz and rejects >8MiB, >64MiB, >=100B
   try {
     const validPath = path.join(dir, 'valid.tgz')
     fs.writeFileSync(validPath, buildSyntheticTgz([
-      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.5.0', scripts: { test: 'node --test' } }) },
+      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.6.0', scripts: { test: 'node --test' } }) },
       { path: 'package/cordis.patch.yml', data: '- insert:\n    - id: dsh-plugin-pet-cursor\n      name: dsh-plugin-pet-cursor\n' },
     ]))
     const okRes = verifyTarball(validPath)
