@@ -1,0 +1,389 @@
+name: Publish npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Git tag to publish (e.g. v1.5.0)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Run verification and npm publish --dry-run without publishing or syncing'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-npm-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish package to npm and sync npmmirror
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease)
+    env:
+      TARGET_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run == true || inputs.dry_run == 'true') }}
+      PACKAGE_NAME: dsh-plugin-pet-cursor
+
+    steps:
+      - name: Validate target tag format
+        run: |
+          if [[ ! "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Target tag '$TARGET_TAG' must strictly match ^v\\d+\\.\\d+\\.\\d+$"
+            exit 1
+          fi
+          echo "Validated target tag format: $TARGET_TAG"
+
+      - name: Checkout target tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Upgrade npm and verify version >= 11.5.1
+        id: runtime
+        run: |
+          npm install -g npm@latest
+          NODE_VER="$(node --version)"
+          NPM_VER="$(npm --version)"
+          echo "Node version: $NODE_VER"
+          echo "npm version: $NPM_VER"
+          node -e '
+            const raw = process.argv[1].trim()
+            const match = /^(\d+)\.(\d+)\.(\d+)/.exec(raw)
+            if (!match) {
+              console.error(`Unable to parse npm version: ${raw}`)
+              process.exit(1)
+            }
+            const [major, minor, patch] = match.slice(1).map(Number)
+            const [reqMajor, reqMinor, reqPatch] = [11, 5, 1]
+            const ok =
+              major > reqMajor ||
+              (major === reqMajor && minor > reqMinor) ||
+              (major === reqMajor && minor === reqMinor && patch >= reqPatch)
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for Trusted Publishing OIDC, got ${raw}`)
+              process.exit(1)
+            }
+          ' "$NPM_VER"
+          echo "node_version=${NODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "npm_version=${NPM_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify tag matches package.json
+        id: pkg
+        run: |
+          PKG_VERSION="$(node -e '
+            const fs = require("node:fs")
+            const tag = process.env.TARGET_TAG || ""
+            if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
+              console.error(`Invalid target tag: ${tag}`)
+              process.exit(1)
+            }
+            const expectedVersion = tag.slice(1)
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+            if (pkg.name !== process.env.PACKAGE_NAME) {
+              console.error(`Expected package.json name ${process.env.PACKAGE_NAME}, got ${pkg.name}`)
+              process.exit(1)
+            }
+            if (pkg.version !== expectedVersion) {
+              console.error(`Tag ${tag} does not match package.json version ${pkg.version}`)
+              process.exit(1)
+            }
+            console.log(pkg.version)
+          ')"
+          echo "Verified ${PACKAGE_NAME}@${PKG_VERSION} matches ${TARGET_TAG}"
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Pack and verify tarball
+        id: pack
+        run: |
+          TARBALL="$(npm pack | tail -n 1 | tr -d '\r\n')"
+          if [[ -z "$TARBALL" || ! -f "$TARBALL" ]]; then
+            echo "::error::npm pack did not produce a valid tarball: '$TARBALL'"
+            exit 1
+          fi
+          node scripts/verify-pack.mjs "$TARBALL"
+          TARBALL_BYTES="$(node -e 'const fs = require("node:fs"); console.log(fs.statSync(process.argv[1]).size)' "$TARBALL")"
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+          echo "tarball_bytes=${TARBALL_BYTES}" >> "$GITHUB_OUTPUT"
+
+      - name: Check npm registry idempotency
+        id: idempotency
+        env:
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs")
+            const pkgName = process.env.PACKAGE_NAME
+            const pkgVersion = process.env.PKG_VERSION
+            const url = `https://registry.npmjs.org/${pkgName}/${pkgVersion}`
+
+            async function main() {
+              const res = await fetch(url, {
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(30000),
+              })
+              let alreadyPublished = false
+              if (res.status === 200) {
+                const data = await res.json()
+                if (data && data.version === pkgVersion) {
+                  alreadyPublished = true
+                  console.log(`${pkgName}@${pkgVersion} is already published on registry.npmjs.org (HTTP 200).`)
+                } else {
+                  console.log(`${pkgName}@${pkgVersion} returned HTTP 200 with version=${data?.version}; treating as not yet published.`)
+                }
+              } else if (res.status === 404) {
+                console.log(`${pkgName}@${pkgVersion} is not published yet on registry.npmjs.org (HTTP 404).`)
+              } else {
+                const body = await res.text()
+                console.error(`Unexpected HTTP ${res.status} from ${url}: ${body.slice(0, 500)}`)
+                process.exit(1)
+              }
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `already_published=${alreadyPublished}\n`)
+            }
+
+            main().catch((err) => {
+              console.error(err)
+              process.exit(1)
+            })
+          '
+
+      - name: Publish package to npm (or dry-run)
+        id: publish
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+          ALREADY_PUBLISHED: ${{ steps.idempotency.outputs.already_published }}
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            DRY_RUN_LOG="$(mktemp)"
+            trap 'rm -f "$DRY_RUN_LOG"' EXIT
+            echo "Running dry-run publish for ${TARBALL}..."
+            set +e
+            npm publish "$TARBALL" --dry-run --access public --registry https://registry.npmjs.org >"$DRY_RUN_LOG" 2>&1
+            STATUS=$?
+            set -e
+            cat "$DRY_RUN_LOG"
+            if [[ "$STATUS" -eq 0 ]]; then
+              NPM_STATUS="dry-run-ok"
+            elif [[ "$ALREADY_PUBLISHED" == "true" ]] && grep -Fq "You cannot publish over the previously published versions" "$DRY_RUN_LOG"; then
+              echo "::notice::npm publish --dry-run exited ${STATUS} because ${PACKAGE_NAME}@${PKG_VERSION} is already published on npmjs.org (expected for re-run dry-run)."
+              NPM_STATUS="dry-run-already-published"
+            else
+              exit "$STATUS"
+            fi
+          elif [[ "$ALREADY_PUBLISHED" == "true" ]]; then
+            echo "::notice::Skipping publish because ${PACKAGE_NAME}@${PKG_VERSION} is already published on registry.npmjs.org."
+            NPM_STATUS="already-published-skipped"
+          else
+            npm publish "$TARBALL" --access public --provenance --registry https://registry.npmjs.org
+            NPM_STATUS="published"
+          fi
+          echo "npm_status=${NPM_STATUS}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for npm registry propagation
+        if: env.DRY_RUN != 'true'
+        env:
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          node -e '
+            const pkgName = process.env.PACKAGE_NAME
+            const pkgVersion = process.env.PKG_VERSION
+            const url = `https://registry.npmjs.org/${pkgName}/${pkgVersion}`
+            const maxAttempts = 36
+            const intervalMs = 10000
+
+            async function sleep(ms) {
+              return new Promise((resolve) => setTimeout(resolve, ms))
+            }
+
+            async function main() {
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                try {
+                  const res = await fetch(url, {
+                    headers: { Accept: "application/json" },
+                    signal: AbortSignal.timeout(15000),
+                  })
+                  if (res.status === 200) {
+                    const data = await res.json()
+                    if (data && data.version === pkgVersion) {
+                      console.log(`[${attempt}/${maxAttempts}] Confirmed ${pkgName}@${pkgVersion} is live on registry.npmjs.org.`)
+                      return
+                    }
+                    console.log(`[${attempt}/${maxAttempts}] HTTP 200 but version is ${data?.version} (waiting for ${pkgVersion})...`)
+                  } else {
+                    console.log(`[${attempt}/${maxAttempts}] HTTP ${res.status} from registry.npmjs.org...`)
+                  }
+                } catch (err) {
+                  console.log(`[${attempt}/${maxAttempts}] Fetch error: ${err instanceof Error ? err.message : String(err)}`)
+                }
+                if (attempt < maxAttempts) {
+                  await sleep(intervalMs)
+                }
+              }
+              console.error(`Timed out waiting for ${pkgName}@${pkgVersion} on registry.npmjs.org after ${maxAttempts} attempts.`)
+              process.exit(1)
+            }
+
+            main().catch((err) => {
+              console.error(err)
+              process.exit(1)
+            })
+          '
+
+      - name: Sync npmmirror and verify
+        id: npmmirror
+        if: env.DRY_RUN != 'true'
+        env:
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs")
+            const pkgName = process.env.PACKAGE_NAME
+            const pkgVersion = process.env.PKG_VERSION
+            const triggerUrl = `https://registry-direct.npmmirror.com/${pkgName}/sync?sync_upstream=true`
+            const verifyUrl = `https://registry.npmmirror.com/${pkgName}/${pkgVersion}`
+
+            async function sleep(ms) {
+              return new Promise((resolve) => setTimeout(resolve, ms))
+            }
+
+            async function main() {
+              console.log(`Triggering npmmirror sync via PUT ${triggerUrl}`)
+              const triggerRes = await fetch(triggerUrl, {
+                method: "PUT",
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(30000),
+              })
+              const triggerBody = await triggerRes.text()
+              if (!triggerRes.ok) {
+                console.error(`Failed to trigger npmmirror sync (HTTP ${triggerRes.status}): ${triggerBody.slice(0, 500)}`)
+                process.exit(1)
+              }
+              const triggerData = JSON.parse(triggerBody)
+              const logId = triggerData.logId || triggerData.id
+              if (!logId) {
+                console.error(`npmmirror sync response missing logId/id: ${triggerBody.slice(0, 500)}`)
+                process.exit(1)
+              }
+              console.log(`npmmirror sync queued with logId=${logId}`)
+
+              const pollUrl = `https://registry-direct.npmmirror.com/-/package/${pkgName}/syncs/${encodeURIComponent(logId)}`
+              const maxPollAttempts = 36
+              let synced = false
+              for (let attempt = 1; attempt <= maxPollAttempts; attempt += 1) {
+                const pollRes = await fetch(pollUrl, {
+                  headers: { Accept: "application/json" },
+                  signal: AbortSignal.timeout(15000),
+                })
+                if (!pollRes.ok) {
+                  const errText = await pollRes.text()
+                  console.log(`[${attempt}/${maxPollAttempts}] Poll HTTP ${pollRes.status}: ${errText.slice(0, 200)}`)
+                } else {
+                  const data = await pollRes.json()
+                  const state = data?.state
+                  console.log(`[${attempt}/${maxPollAttempts}] npmmirror sync state=${state ?? "unknown"} syncDone=${String(data?.syncDone)}`)
+                  if (state === "fail" || state === "timeout" || (data?.syncDone === true && data?.error)) {
+                    console.error(`npmmirror sync failed: ${JSON.stringify(data)}`)
+                    process.exit(1)
+                  }
+                  if (state === "success" || (data?.syncDone === true && !data?.error)) {
+                    synced = true
+                    break
+                  }
+                }
+                if (attempt < maxPollAttempts) {
+                  await sleep(5000)
+                }
+              }
+              if (!synced) {
+                console.error(`Timed out polling npmmirror sync task ${logId}`)
+                process.exit(1)
+              }
+
+              const maxVerifyAttempts = 12
+              for (let attempt = 1; attempt <= maxVerifyAttempts; attempt += 1) {
+                const verifyRes = await fetch(verifyUrl, {
+                  headers: { Accept: "application/json" },
+                  signal: AbortSignal.timeout(15000),
+                })
+                if (verifyRes.status === 200) {
+                  const pkg = await verifyRes.json()
+                  if (pkg && pkg.version === pkgVersion) {
+                    console.log(`[${attempt}/${maxVerifyAttempts}] Verified ${pkgName}@${pkgVersion} on registry.npmmirror.com (HTTP 200).`)
+                    fs.appendFileSync(process.env.GITHUB_OUTPUT, `npmmirror_status=synced\nnpmmirror_log_id=${logId}\n`)
+                    return
+                  }
+                }
+                console.log(`[${attempt}/${maxVerifyAttempts}] Waiting for ${verifyUrl} (HTTP ${verifyRes.status})...`)
+                if (attempt < maxVerifyAttempts) {
+                  await sleep(5000)
+                }
+              }
+              console.error(`Timed out verifying ${verifyUrl} after sync task ${logId}`)
+              process.exit(1)
+            }
+
+            main().catch((err) => {
+              console.error(err)
+              process.exit(1)
+            })
+          '
+
+      - name: Write job summary
+        if: always()
+        env:
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+          NODE_VERSION: ${{ steps.runtime.outputs.node_version }}
+          NPM_VERSION: ${{ steps.runtime.outputs.npm_version }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          TARBALL_BYTES: ${{ steps.pack.outputs.tarball_bytes }}
+          ALREADY_PUBLISHED: ${{ steps.idempotency.outputs.already_published }}
+          NPM_STATUS: ${{ steps.publish.outputs.npm_status }}
+          NPMMIRROR_STATUS: ${{ steps.npmmirror.outputs.npmmirror_status }}
+          NPMMIRROR_LOG_ID: ${{ steps.npmmirror.outputs.npmmirror_log_id }}
+        run: |
+          node -e '
+            const fs = require("node:fs")
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY
+            if (!summaryPath) process.exit(0)
+            const bytes = Number(process.env.TARBALL_BYTES || 0)
+            const sizeLabel = bytes > 0 ? `${bytes} B (${(bytes / (1024 * 1024)).toFixed(3)} MiB)` : "n/a"
+            const dryRun = process.env.DRY_RUN === "true"
+            const mirrorStatus = dryRun
+              ? "skipped (dry_run)"
+              : (process.env.NPMMIRROR_STATUS || "not-run")
+            const rows = [
+              ["Package", process.env.PACKAGE_NAME || "n/a"],
+              ["Tag", process.env.TARGET_TAG || "n/a"],
+              ["Version", process.env.PKG_VERSION || "n/a"],
+              ["Dry Run", String(dryRun)],
+              ["Node", process.env.NODE_VERSION || "n/a"],
+              ["npm", process.env.NPM_VERSION || "n/a"],
+              ["Tarball", process.env.TARBALL ? `\`${process.env.TARBALL}\` (${sizeLabel})` : "n/a"],
+              ["Already Published", process.env.ALREADY_PUBLISHED || "n/a"],
+              ["npm Status", process.env.NPM_STATUS || "not-run"],
+              ["npmmirror Status", process.env.NPMMIRROR_LOG_ID ? `${mirrorStatus} (logId: \`${process.env.NPMMIRROR_LOG_ID}\`)` : mirrorStatus],
+            ]
+            const md = [
+              "### Publish npm Summary",
+              "",
+              "| Field | Value |",
+              "| --- | --- |",
+              ...rows.map(([k, v]) => `| ${k} | ${v} |`),
+              "",
+            ].join("\n")
+            fs.appendFileSync(summaryPath, md)
+          '
