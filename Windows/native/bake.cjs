@@ -1,4 +1,4 @@
-/* Bake the same rig used by macOS for all 9 pets into per-clip vertical
+/* Bake the same rig used by macOS for all 10 pets into per-clip vertical
    8-bit indexed PNG strips. Windows decodes strips natively via WIC with zero
    extra runtime dependencies, Node, or browser required. */
 'use strict';
@@ -13,7 +13,7 @@ const { spawn } = require('node:child_process');
 const CAT_JS_PATH = path.resolve(__dirname, '../../Resources/cat.js');
 const YARN_JS_PATH = path.resolve(__dirname, '../../Resources/yarn.js');
 
-const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao'];
+const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai'];
 const EXPECTED_BUBBLES = {
   black: 'MEOW!',
   orange: 'MEOW!',
@@ -24,27 +24,31 @@ const EXPECTED_BUBBLES = {
   rabbit: 'THUMP!',
   cola: 'MEOW!',
   yuanbao: 'MEOW!',
+  wubai: 'MEOW!',
 };
 
-// [key, dirs, origCount, sampledCount]
+// [key, dirs, origCount, sampledCount, optional coat allowlist]
 const CLIP_SPECS = [
   ['walk', 8, 24, 12],
   ['run', 8, 20, 10],
   ['idle', 8, 6, 4],
-  ['stretch', 8, 8, 6],
-  ['pawLeft', 8, 15, 8],
-  ['pawRight', 8, 15, 8],
-  ['pawBoth', 8, 18, 10],
-  ['sit', 1, 18, 10],
+  // Keep all eight headings and the full walk/run cadence. Short gestures
+  // share the tighter sampling budget so silver fur keeps its color depth.
+  ['stretch', 8, 8, 4],
+  ['pawLeft', 8, 15, 6],
+  ['pawRight', 8, 15, 6],
+  ['pawBoth', 8, 18, 6],
+  ['sit', 1, 18, 8],
   ['lieDown', 1, 40, 16],
   ['sleep', 1, 36, 14],
   ['wake', 1, 26, 14],
   ['roll', 1, 26, 14],
-  ['spinFall', 1, 74, 28],
+  ['spinFall', 1, 74, 24],
   ['purr360', 1, 56, 22],
-  ['loading', 1, 32, 24],
+  ['loading', 1, 32, 20],
   ['meow', 1, 28, 14],
   ['dangling', 1, 24, 14],
+  ['bellyPant', 1, 12, 12, ['yuanbao', 'wubai']],
 ];
 const BALL_ORIG = 32;
 const BALL_SAMPLED = 24;
@@ -647,12 +651,14 @@ function buildPlan() {
   const coatRanges = [];
   let frameIdx = 0;
   let stripId = 0;
-  let framesPerCoat = 0;
 
   for (const coat of EXPECTED_COATS) {
     const coatFrameStart = frameIdx;
     const coatStripStart = stripId;
-    for (const [key, dirs, , sampledCount] of CLIP_SPECS) {
+    const optional = {};
+    for (const [key, dirs, , sampledCount, only] of CLIP_SPECS) {
+      if (only && !only.includes(coat)) continue;
+      if (only) optional[key] = { first: frameIdx - coatFrameStart, dirs, count: sampledCount };
       headerLines.push(`constexpr Clip ${coat}_${key}{${frameIdx},${dirs},${sampledCount}};`);
       const maxDirsPerStrip = Math.max(1, Math.floor(MAX_FRAMES_PER_STRIP / sampledCount));
       const chunkDirs = dirs > 1 ? Math.min(dirs, Math.ceil(dirs / Math.ceil(dirs / maxDirsPerStrip))) : 1;
@@ -670,12 +676,9 @@ function buildPlan() {
       }
     }
     const coatFrameCount = frameIdx - coatFrameStart;
-    if (framesPerCoat === 0) framesPerCoat = coatFrameCount;
-    else if (coatFrameCount !== framesPerCoat) {
-      throw new Error(`Coat stride mismatch for ${coat}: ${coatFrameCount} != ${framesPerCoat}`);
-    }
     coatRanges.push({
       coat,
+      optional,
       frameStart: coatFrameStart,
       frameCount: coatFrameCount,
       stripStart: coatStripStart,
@@ -702,8 +705,15 @@ function buildPlan() {
     '#pragma once',
     `constexpr double kBakeScale = ${RENDER_SCALE};`,
     `constexpr int kCoatCount = ${EXPECTED_COATS.length};`,
-    `constexpr int coatStride = ${framesPerCoat};`,
-    'constexpr int coatOffset = coatStride;',
+    `constexpr int kCoatOffsets[kCoatCount] = {${coatRanges.map(r => r.frameStart).join(',')}};`,
+    '// Optional clips use coat-relative frame indices, just like the shared black_* clips.',
+    ...CLIP_SPECS.filter(spec => spec[4]).map(([key]) => {
+      const entries = coatRanges.map(({ optional }) => {
+        const clip = optional[key];
+        return clip ? `{${clip.first},${clip.dirs},${clip.count}}` : '{0,0,0}';
+      });
+      return `constexpr Clip k${key[0].toUpperCase() + key.slice(1)}Clips[kCoatCount] = {${entries.join(',')}};`;
+    }),
     `constexpr int kTotalStrips = ${totalStrips};`,
     `constexpr int kTotalFrames = ${totalFrames};`,
     `constexpr const char* kCoatNames[kCoatCount] = {${coatNamesLiteral}};`,
@@ -717,7 +727,6 @@ function buildPlan() {
     ballFrameStart,
     ballFrameCount: BALL_SAMPLED,
     ballStripId,
-    framesPerCoat,
     totalFrames,
     totalStrips,
     header,
@@ -863,7 +872,7 @@ function printClipPlan(plan) {
   );
   console.log(
     `Bake scale: ${RENDER_SCALE}x | Downsampling enabled: ${downsampledCount > 0 ? 'YES' : 'NO'} ` +
-    `(${origPerCoat} -> ${plan.framesPerCoat} frames/coat, ` +
+    `(up to ${origPerCoat} -> ${Math.max(...plan.coatRanges.map(r => r.frameCount))} frames/coat, ` +
     `${plan.totalFrames} total frames, ${plan.totalStrips} vertical strips, max ${MAX_FRAMES_PER_STRIP} f/strip)`
   );
 }
@@ -885,7 +894,8 @@ function encodeAllStrips(plan, rawStrips, maxColors) {
     const items = rawStrips[strip.stripId];
     if (!items) throw new Error(`Missing raw strip items for strip ${strip.stripId}`);
     // Preserve crisp high-contrast speech bubbles regardless of body strip color budget.
-    const stripColors = strip.key === 'meow' ? Math.max(maxColors, DEFAULT_AUTO_COLORS) : maxColors;
+    const stripColors = strip.key === 'bellyPant' ? Math.max(maxColors, 48)
+      : strip.key === 'meow' || strip.coat === 'wubai' ? Math.max(maxColors, DEFAULT_AUTO_COLORS) : maxColors;
     const encoded = encodeStripPng(items, stripColors);
     stripPngs[strip.stripId] = encoded.png;
     if (encoded.stripW > maxW) maxW = encoded.stripW;
@@ -1353,7 +1363,7 @@ async function main() {
   console.log(`Backend: ${selectedBackend} | paletteQuantize=YES (initialColors=${opts.initialColors}, zlib=9)`);
 
   if (opts.dryRun) {
-    console.log('DRY RUN PASS: rig assertions, 9-coat strip plan, and backend detection verified.');
+    console.log('DRY RUN PASS: rig assertions, 10-coat strip plan, and backend detection verified.');
     return;
   }
   if (!canvasMod && !browserPath) {

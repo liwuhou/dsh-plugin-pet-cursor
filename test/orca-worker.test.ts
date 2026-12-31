@@ -40,6 +40,10 @@ test('orca worker serves panel RPCs, runs commands, syncs statusBar, and passes 
   assert.equal(afterBack.config.mode, 'work')
 
   await worker.command('next-coat')
+  const afterWubai = await worker.request('pet.getState') as { config: { coat: string } }
+  assert.equal(afterWubai.config.coat, 'wubai')
+
+  await worker.command('next-coat')
   const afterCoat = await worker.request('pet.getState') as { config: { coat: string } }
   assert.equal(afterCoat.config.coat, 'black')
 

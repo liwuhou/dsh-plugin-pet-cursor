@@ -89,7 +89,7 @@ test('bubble interior inspector rejects empty white bubble with thick dark outer
   )
 })
 
-test('synthetic 9-coat meow strips keep crisp white bubble and dark ink after 127-color quantization', () => {
+test('synthetic 10-coat meow strips keep crisp white bubble and dark ink after 127-color quantization', () => {
   const coatFur = {
     black: [5, 5, 5],
     orange: [238, 142, 53],
@@ -100,6 +100,7 @@ test('synthetic 9-coat meow strips keep crisp white bubble and dark ink after 12
     rabbit: [152, 162, 175],
     cola: [200, 204, 208],
     yuanbao: [123, 130, 140],
+    wubai: [230, 232, 236],
   }
   const failures = []
   for (const maxColors of [127, bake.DEFAULT_AUTO_COLORS]) {
@@ -126,7 +127,7 @@ test('synthetic 9-coat meow strips keep crisp white bubble and dark ink after 12
 const canvasMod = tryLoadCanvas()
 
 test(
-  'real Resources/cat.js 9-coat meow strips preserve readable crisp bubble text after quantization',
+  'real Resources/cat.js 10-coat meow strips preserve readable crisp bubble text after quantization',
   { skip: !canvasMod ? '@napi-rs/canvas not available in current environment' : false },
   () => {
     const { createCanvas } = canvasMod
@@ -194,3 +195,48 @@ test(
     assert.deepEqual(failures, [], `Real cat.js meow bubble check failed:\n${failures.join('\n')}`)
   }
 )
+
+test('Windows bake.cjs 10-coat plan and yuanbao/wubai exclusive bellyPant contract', () => {
+  assert.equal(bake.EXPECTED_COATS.length, 10)
+  assert.deepEqual(
+    bake.EXPECTED_COATS,
+    ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai']
+  )
+  assert.equal(bake.EXPECTED_BUBBLES.wubai, 'MEOW!')
+  bake.assertRigContract()
+
+  const plan = bake.buildPlan()
+  assert.equal(plan.coatRanges.length, 10)
+
+  const bellyStrips = plan.strips.filter((s) => s.key === 'bellyPant')
+  assert.equal(bellyStrips.length, 2)
+  assert.deepEqual(bellyStrips.map((s) => s.coat), ['yuanbao', 'wubai'])
+  for (const strip of bellyStrips) {
+    assert.equal(strip.jobs.length, 12)
+    assert.ok(strip.jobs.every((j) => j.dirs === 1))
+  }
+
+  for (const range of plan.coatRanges) {
+    if (range.coat === 'yuanbao' || range.coat === 'wubai') {
+      assert.equal(range.frameCount, 556, `expected 556 frames for ${range.coat}`)
+      assert.deepEqual(range.optional.bellyPant, { first: 544, dirs: 1, count: 12 })
+    } else {
+      assert.equal(range.frameCount, 544, `expected 544 frames for ${range.coat}`)
+      assert.equal(range.optional.bellyPant, undefined, `${range.coat} must not include bellyPant`)
+    }
+  }
+
+  assert.ok(plan.header.includes('constexpr int kCoatCount = 10;'))
+  assert.ok(
+    plan.header.includes('constexpr int kCoatOffsets[kCoatCount] = {0,544,1088,1632,2176,2720,3264,3808,4352,4908};')
+  )
+  assert.ok(
+    plan.header.includes(
+      'constexpr Clip kBellyPantClips[kCoatCount] = {{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{544,1,12},{544,1,12}};'
+    )
+  )
+  assert.ok(plan.header.includes('yuanbao_bellyPant'))
+  assert.ok(plan.header.includes('wubai_bellyPant'))
+  assert.equal(plan.header.includes('black_bellyPant'), false)
+  assert.equal(plan.header.includes('cola_bellyPant'), false)
+})

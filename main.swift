@@ -55,6 +55,7 @@ private let petCatalog: [PetSpec] = [
   PetSpec(id: "rabbit", label: "灰兔子", bubble: "THUMP!"),
   PetSpec(id: "cola", label: "美短·可乐", bubble: "MEOW!"),
   PetSpec(id: "yuanbao", label: "英短·元宝", bubble: "MEOW!"),
+  PetSpec(id: "wubai", label: "银渐层·五百", bubble: "MEOW!"),
 ]
 
 private let validCoats = Set(petCatalog.map { $0.id })
@@ -1314,7 +1315,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
           const ys = __stepTestFrame(25);
           const curPacer = ys.playPacerState ? ys.playPacerState.state : '';
           if (ys.poseState === 'run') ybRunFrames++;
-          if (curPacer === 'resting') ybSawRest = true;
+          if (curPacer === 'resting') {
+            if (ys.poseState !== 'bellyPant') throw Error('Unexpected fatigue clip: ' + ys.poseState);
+            ybSawRest = true;
+          }
           if (ybSawRest && curPacer === 'waking') ybSawWake = true;
           if (ybSawWake && curPacer === 'chasing') {
             if (ybPrevPacer === 'waking' || ybPostWakeFrames > 0) {

@@ -4,7 +4,7 @@ import * as panelModule from '../src/orca/panel'
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
 
-test('orca panel renders dual-host status, all 9 pets, modes, sizes, and switches cleanly', async () => {
+test('orca panel renders dual-host status, all 10 pets, modes, sizes, and switches cleanly', async () => {
   const initialSnapshot = {
     role: 'leader',
     leaderHostId: 'orca:1',
@@ -58,7 +58,7 @@ test('orca panel renders dual-host status, all 9 pets, modes, sizes, and switche
 
   assert.ok(panel.find({ text: /Leader: Orca/ }))
   assert.ok(panel.find({ text: /DSH \/ SES/ }))
-  for (const label of ['黑猫', '橘猫', '美短·可乐', '英短·元宝', '棕小狗', '巴哥犬', '腊肠犬', '金丝熊仓鼠', '灰兔子']) {
+  for (const label of ['黑猫', '橘猫', '美短·可乐', '英短·元宝', '银渐层·五百', '棕小狗', '巴哥犬', '腊肠犬', '金丝熊仓鼠', '灰兔子']) {
     assert.ok(panel.find({ role: 'button', text: label }), `missing pet button: ${label}`)
   }
 
@@ -66,12 +66,14 @@ test('orca panel renders dual-host status, all 9 pets, modes, sizes, and switche
   assert.ok(panel.find({ text: /提示：直接点击桌面上的萌宠可摸摸头打呼噜并确认提醒/ }))
 
   await panel.press({ role: 'button', text: '英短·元宝' })
+  await panel.press({ role: 'button', text: '银渐层·五百' })
   await panel.press({ role: 'button', text: '玩耍模式' })
   await panel.press({ role: 'button', text: '大' })
   await panel.toggle({ label: '低功耗模式' })
 
   assert.deepEqual(patches, [
     { coat: 'yuanbao' },
+    { coat: 'wubai' },
     { mode: 'play' },
     { scale: 1.16 },
     { lowPower: true },

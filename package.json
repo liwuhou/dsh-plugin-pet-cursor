@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-pet-cursor",
-  "version": "1.4.0",
-  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 9 pets, cross-host Agent state sync) for DeepSeek Harness Desktop and Orca.",
+  "version": "1.5.0",
+  "description": "Dual-mode desktop companion pet plugin (On Duty & Play, 10 pets, cross-host Agent state sync) for DeepSeek Harness Desktop and Orca.",
   "type": "module",
   "license": "MIT",
   "repository": {

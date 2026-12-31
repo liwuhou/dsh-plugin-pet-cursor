@@ -1,7 +1,100 @@
 'use strict';
 (function(G) {
     const PAUSE_ACTIONS = ['look', 'sit', 'stretch', 'roll', 'lick'];
+    const ACTION_CLIPS = new Set(['pawLeft', 'pawRight', 'pawBoth', 'roll', 'stretch', 'purr360', 'meow', 'spinFall']);
+    const STAMINA_DEFAULTS = Object.freeze({
+        max: 100,
+        runDrain: 12.0,
+        walkDrain: 2.8,
+        actionDrain: 3.5,
+        idleRecover: 16.0,
+        sleepRecover: 22.0,
+        restRecover: 22.0,
+        recoverThreshold: 92,
+        minRestSec: 2.5,
+        drainScale: 1.0,
+        recoverScale: 1.2,
+        restClip: 'bellyPant'
+    });
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    function createStaminaPool(options) {
+        let cfg = Object.assign({}, STAMINA_DEFAULTS, options || {});
+        let stamina = cfg.max;
+
+        function setConfig(nextCfg, resetFull) {
+            cfg = Object.assign({}, STAMINA_DEFAULTS, nextCfg || {});
+            if (resetFull !== false) {
+                stamina = cfg.max;
+            } else {
+                stamina = clamp(stamina, 0, cfg.max);
+            }
+        }
+
+        function reset(val) {
+            stamina = val != null && isFinite(val) ? clamp(val, 0, cfg.max) : cfg.max;
+        }
+
+        function classifyRate(poseState, opts) {
+            const o = opts || {};
+            if (o.dragging) return 0;
+            if (o.isResting) return cfg.restRecover * cfg.recoverScale;
+            if (poseState === 'run') return -cfg.runDrain * cfg.drainScale;
+            if (poseState === 'walk') return -cfg.walkDrain * cfg.drainScale;
+            if (o.heldYarn || ACTION_CLIPS.has(poseState)) return -cfg.actionDrain * cfg.drainScale;
+            if (poseState === 'lieDown' || poseState === 'sleep') return cfg.sleepRecover * cfg.recoverScale;
+            return cfg.idleRecover * cfg.recoverScale;
+        }
+
+        function step(dt, poseState, opts) {
+            const rawDt = Math.max(0, dt || 0);
+            const rate = classifyRate(poseState, opts);
+            const effDt = rate < 0 ? Math.min(rawDt, 0.1) : rawDt;
+            const floor = opts && opts.preventExhaust ? Math.min(stamina, 5) : 0;
+            stamina = clamp(stamina + rate * effDt, floor, cfg.max);
+            return stamina;
+        }
+
+        function isReadyToWake(restElapsedSec) {
+            return stamina >= cfg.recoverThreshold && (restElapsedSec || 0) >= cfg.minRestSec;
+        }
+
+        function estimateRestRemaining(restElapsedSec) {
+            const elapsed = Math.max(0, restElapsedSec || 0);
+            const rate = Math.max(0.001, cfg.restRecover * cfg.recoverScale);
+            const timeToThreshold = Math.max(0, (cfg.recoverThreshold - stamina) / rate);
+            const minLeft = Math.max(0, cfg.minRestSec - elapsed);
+            return Math.max(timeToThreshold, minLeft);
+        }
+
+        function getState() {
+            return {
+                stamina,
+                maxStamina: cfg.max,
+                drainScale: cfg.drainScale,
+                recoverScale: cfg.recoverScale,
+                recoverThreshold: cfg.recoverThreshold,
+                minRestSec: cfg.minRestSec,
+                restClip: cfg.restClip
+            };
+        }
+
+        return {
+            setConfig,
+            reset,
+            classifyRate,
+            step,
+            isReadyToWake,
+            estimateRestRemaining,
+            getState,
+            get stamina() { return stamina; },
+            get maxStamina() { return cfg.max; },
+            get config() { return cfg; },
+            get restClip() { return cfg.restClip; },
+            get drainScale() { return cfg.drainScale; },
+            get recoverScale() { return cfg.recoverScale; }
+        };
+    }
 
     function create(options) {
         const opts = options || {};
@@ -13,10 +106,12 @@
         const baseSleepMaxSec = opts.sleepMaxSec != null ? opts.sleepMaxSec : 180;
 
         let activeProfile = opts.profile || null;
+        let pool = opts.staminaPool || createStaminaPool(opts.stamina || null);
         let state = 'inactive';
         let idleSeconds = 0;
         let sleepSeconds = 0;
         let wakeSeconds = 0;
+        let exhaustedElapsed = 0;
         let stateElapsed = 0;
         let pauseDuration = basePauseMinSec;
         let sleepDuration = baseSleepMinSec;
@@ -59,6 +154,14 @@
             if (state === 'sleep' && sleepDuration > ep.sleepMaxSec) {
                 sleepDuration = ep.sleepMaxSec;
             }
+        }
+
+        function setStaminaConfig(cfg, resetFull) {
+            pool.setConfig(cfg, resetFull);
+        }
+
+        function setStaminaPool(nextPool) {
+            if (nextPool) pool = nextPool;
         }
 
         function computeBounds(width, height, scale) {
@@ -164,8 +267,21 @@
             desiredFps = 60;
         }
 
+        function enterExhausted(ctx) {
+            const clip = pool.restClip || 'bellyPant';
+            state = 'exhausted';
+            stateElapsed = 0;
+            exhaustedElapsed = 0;
+            pauseAction = null;
+            actionTriggered = false;
+            if (ctx.stopInPlace) ctx.stopInPlace();
+            if (ctx.cat && ctx.cat.trigger) ctx.cat.trigger(clip, clip === 'lieDown');
+            desiredFps = clip === 'bellyPant' ? 30 : 20;
+        }
+
         function suspend() {
             state = 'inactive';
+            exhaustedElapsed = 0;
             desiredFps = 60;
         }
 
@@ -188,6 +304,7 @@
             idleSeconds = 0;
             sleepSeconds = 0;
             wakeSeconds = 0;
+            exhaustedElapsed = 0;
             stateElapsed = 0;
             pauseAction = null;
             actionTriggered = false;
@@ -207,7 +324,7 @@
                 idleSeconds = 0;
                 sleepSeconds = 0;
                 suspend();
-                return {state, desiredFps: 60};
+                return {state, desiredFps: 60, stamina: pool.stamina, maxStamina: pool.maxStamina, isExhausted: false, resting: false};
             }
             const ep = effParams();
             const stepDt = Math.max(0, dt || 0);
@@ -225,6 +342,7 @@
             if (state === 'walk') {
                 idleSeconds += stepDt;
                 stateElapsed += stepDt;
+                pool.step(stepDt, isRunning || ctx.poseState === 'run' ? 'run' : 'walk');
                 const dx = targetX - guideX;
                 const dy = targetY - guideY;
                 const dist = Math.hypot(dx, dy);
@@ -240,7 +358,9 @@
                     ? Math.hypot(targetX - ctx.x, targetY - ctx.y)
                     : dist;
                 const arriveRadius = Math.max(36, 48 * (ctx.scale || 0.78));
-                if ((dist <= 2 && catDist <= arriveRadius) || stateElapsed >= maxWalkSec) {
+                if (pool.stamina <= 0) {
+                    enterExhausted(ctx);
+                } else if ((dist <= 2 && catDist <= arriveRadius) || stateElapsed >= maxWalkSec) {
                     if (idleSeconds > ep.sleepAfterSec) {
                         enterSleep(ctx);
                     } else {
@@ -252,7 +372,14 @@
             } else if (state === 'pause') {
                 idleSeconds += stepDt;
                 stateElapsed += stepDt;
-                if (idleSeconds > ep.sleepAfterSec && !(pauseAction === 'roll' && stateElapsed < 2.0) && !(pauseAction === 'stretch' && stateElapsed < 2.5)) {
+                const activeAction = (pauseAction === 'roll' && stateElapsed < 2.0)
+                    || (pauseAction === 'stretch' && stateElapsed < 2.6)
+                    || (pauseAction === 'lick' && (stateElapsed < 0.6 || (stateElapsed >= 2.4 && stateElapsed < 3.0)));
+                const staminaPose = activeAction ? 'roll' : (pauseAction === 'lieDown' ? 'lieDown' : 'sit');
+                pool.step(stepDt, staminaPose);
+                if (pool.stamina <= 0) {
+                    enterExhausted(ctx);
+                } else if (idleSeconds > ep.sleepAfterSec && !(pauseAction === 'roll' && stateElapsed < 2.0) && !(pauseAction === 'stretch' && stateElapsed < 2.5)) {
                     enterSleep(ctx);
                 } else {
                     runPauseAction(now, ctx);
@@ -264,9 +391,31 @@
                         }
                     }
                 }
+            } else if (state === 'exhausted') {
+                exhaustedElapsed += stepDt;
+                stateElapsed += stepDt;
+                pool.step(stepDt, 'idle', {isResting: true});
+                desiredFps = pool.restClip === 'bellyPant' ? 30 : 20;
+                if (pool.isReadyToWake(exhaustedElapsed)) {
+                    state = 'exhausted_wake';
+                    stateElapsed = 0;
+                    wakeSeconds = 0;
+                    desiredFps = 60;
+                    if (ctx.cat && ctx.cat.trigger) ctx.cat.trigger('wake');
+                }
+            } else if (state === 'exhausted_wake') {
+                wakeSeconds += stepDt;
+                stateElapsed += stepDt;
+                pool.step(stepDt, 'wake');
+                desiredFps = 60;
+                if (wakeSeconds >= 0.35) {
+                    if (ctx.cat && ctx.cat.trigger) ctx.cat.trigger('idle');
+                    pickWaypoint(ctx);
+                }
             } else if (state === 'sleep') {
                 sleepSeconds += stepDt;
                 stateElapsed += stepDt;
+                pool.step(stepDt, 'sleep');
                 desiredFps = sleepSeconds < 2.3 ? 20 : 10;
                 if (sleepSeconds >= sleepDuration) {
                     enterWake(ctx);
@@ -274,6 +423,7 @@
             } else if (state === 'wake') {
                 wakeSeconds += stepDt;
                 stateElapsed += stepDt;
+                pool.step(stepDt, 'wake');
                 desiredFps = 60;
                 if (wakeSeconds >= 2.9) {
                     idleSeconds = 0;
@@ -290,6 +440,11 @@
                 sleepSeconds,
                 isRunning,
                 walkSpeed,
+                stamina: pool.stamina,
+                maxStamina: pool.maxStamina,
+                isExhausted: state === 'exhausted',
+                resting: state === 'exhausted',
+                restClip: pool.restClip,
                 target: {x: targetX, y: targetY}
             };
         }
@@ -345,6 +500,9 @@
             notifyInteraction,
             reset,
             setProfile,
+            setStaminaConfig,
+            setStaminaPool,
+            getStaminaState: () => pool.getState(),
             get profile() { return activeProfile; },
             get state() { return state; },
             get idleSeconds() { return idleSeconds; },
@@ -355,17 +513,35 @@
             get pauseAction() { return pauseAction; },
             get isRunning() { return isRunning; },
             get walkSpeed() { return walkSpeed; },
+            get stamina() { return pool.stamina; },
+            get maxStamina() { return pool.maxStamina; },
+            get isExhausted() { return state === 'exhausted'; },
+            get resting() { return state === 'exhausted'; },
+            get restClip() { return pool.restClip; },
             get target() { return {x: targetX, y: targetY}; }
+        };
+    }
+
+    function deriveStaminaFromProfile(profile) {
+        if (!profile) return null;
+        if (profile.stamina) return profile.stamina;
+        const isYuanbao = !!profile.walkOnly;
+        const isWubai = !isYuanbao && profile.maxChaseSpeed != null && profile.maxChaseSpeed > 0;
+        return {
+            restClip: profile.restClip || 'bellyPant',
+            drainScale: isYuanbao ? 4.5 : (isWubai ? 2.6 : 1.0),
+            recoverScale: isYuanbao ? 0.85 : (isWubai ? 1.0 : 1.2)
         };
     }
 
     function createPlayPacer(options) {
         const opts = options || {};
-        const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
         const wakeDurationSec = opts.wakeDurationSec != null ? opts.wakeDurationSec : 0.35;
         const maxStepDt = opts.maxStepDt != null ? opts.maxStepDt : 0.05;
 
         let profile = opts.profile || null;
+        let pool = opts.staminaPool || createStaminaPool(opts.stamina || deriveStaminaFromProfile(profile) || null);
+        let staminaEnabled = !!(opts.stamina || opts.staminaPool || profile);
         let state = 'chasing';
         let guideX = 0;
         let guideY = 0;
@@ -373,30 +549,22 @@
         let rawX = 0;
         let rawY = 0;
         let hasRaw = false;
-        let walkedSec = 0;
-        let staminaLimitSec = 0;
-        let restRemainingSec = 0;
+        let restElapsedSec = 0;
         let wakeRemainingSec = 0;
 
-        function drawRange(lo, hi) {
-            return lo + rng() * Math.max(0, hi - lo);
+        function isCapped() {
+            return !!(profile && (profile.walkOnly || (profile.maxChaseSpeed != null && profile.maxChaseSpeed > 0)));
         }
 
         function isActive() {
-            return !!(profile && profile.walkOnly);
+            return isCapped() || staminaEnabled;
         }
 
         function reset(anchorX, anchorY, keepRaw) {
             state = 'chasing';
-            walkedSec = 0;
-            restRemainingSec = 0;
+            restElapsedSec = 0;
             wakeRemainingSec = 0;
-            staminaLimitSec = isActive()
-                ? drawRange(
-                    profile.staminaMinSec != null ? profile.staminaMinSec : 5.0,
-                    profile.staminaMaxSec != null ? profile.staminaMaxSec : 9.0
-                )
-                : 0;
+            pool.reset();
             if (isFinite(anchorX) && isFinite(anchorY)) {
                 guideX = anchorX;
                 guideY = anchorY;
@@ -409,8 +577,22 @@
             }
         }
 
-        function setProfile(nextProfile, anchorX, anchorY) {
+        function setProfile(nextProfile, nextStamina, anchorX, anchorY) {
+            if (typeof nextStamina === 'number') {
+                anchorY = anchorX;
+                anchorX = nextStamina;
+                nextStamina = null;
+            }
             profile = nextProfile || null;
+            if (nextStamina && typeof nextStamina === 'object') {
+                pool.setConfig(nextStamina, true);
+                staminaEnabled = true;
+            } else if (profile) {
+                pool.setConfig(deriveStaminaFromProfile(profile), true);
+                staminaEnabled = true;
+            } else {
+                staminaEnabled = false;
+            }
             reset(anchorX, anchorY, false);
         }
 
@@ -432,16 +614,23 @@
 
         function step(dt, ctx) {
             const stepDt = Math.max(0, dt || 0);
+            const capped = isCapped();
             if (!isActive()) {
                 return {
                     active: false,
+                    capped: false,
                     state: 'passthrough',
                     guideX: rawX,
                     guideY: rawY,
                     shouldMove: hasRaw,
                     trigger: null,
-                    walkedSec: 0,
-                    staminaLimitSec: 0,
+                    holdRest: false,
+                    stamina: pool.stamina,
+                    maxStamina: pool.maxStamina,
+                    isExhausted: false,
+                    resting: false,
+                    restClip: pool.restClip,
+                    restElapsedSec: 0,
                     restRemainingSec: 0
                 };
             }
@@ -464,9 +653,9 @@
 
             if (ctx && ctx.heldYarn && (state === 'resting' || state === 'waking')) {
                 state = 'chasing';
-                restRemainingSec = 0;
+                restElapsedSec = 0;
                 wakeRemainingSec = 0;
-                walkedSec = 0;
+                if (pool.stamina < 15) pool.reset(15);
                 if (ctx && isFinite(ctx.hotspotX) && isFinite(ctx.hotspotY)) {
                     guideX = ctx.hotspotX;
                     guideY = ctx.hotspotY;
@@ -479,42 +668,51 @@
             }
 
             if (state === 'resting') {
-                restRemainingSec -= stepDt;
-                if (restRemainingSec <= 0) {
+                restElapsedSec += stepDt;
+                pool.step(stepDt, 'idle', {isResting: true});
+                if (pool.isReadyToWake(restElapsedSec)) {
                     state = 'waking';
                     wakeRemainingSec = wakeDurationSec;
-                    walkedSec = 0;
-                    staminaLimitSec = drawRange(
-                        profile.staminaMinSec != null ? profile.staminaMinSec : 5.0,
-                        profile.staminaMaxSec != null ? profile.staminaMaxSec : 9.0
-                    );
                     return {
                         active: true,
+                        capped,
                         state,
                         guideX,
                         guideY,
                         shouldMove: false,
                         trigger: 'wake',
-                        walkedSec,
-                        staminaLimitSec,
+                        holdRest: false,
+                        stamina: pool.stamina,
+                        maxStamina: pool.maxStamina,
+                        isExhausted: false,
+                        resting: false,
+                        restClip: pool.restClip,
+                        restElapsedSec,
                         restRemainingSec: 0
                     };
                 }
                 return {
                     active: true,
+                    capped,
                     state,
                     guideX,
                     guideY,
                     shouldMove: false,
                     trigger: null,
-                    walkedSec,
-                    staminaLimitSec,
-                    restRemainingSec
+                    holdRest: pool.restClip === 'lieDown',
+                    stamina: pool.stamina,
+                    maxStamina: pool.maxStamina,
+                    isExhausted: true,
+                    resting: true,
+                    restClip: pool.restClip,
+                    restElapsedSec,
+                    restRemainingSec: pool.estimateRestRemaining(restElapsedSec)
                 };
             }
 
             if (state === 'waking') {
                 wakeRemainingSec -= stepDt;
+                pool.step(stepDt, 'wake');
                 if (wakeRemainingSec <= 0) {
                     state = 'chasing';
                     wakeRemainingSec = 0;
@@ -530,84 +728,123 @@
                 }
                 return {
                     active: true,
+                    capped,
                     state,
                     guideX,
                     guideY,
                     shouldMove: false,
                     trigger: null,
-                    walkedSec,
-                    staminaLimitSec,
+                    holdRest: false,
+                    stamina: pool.stamina,
+                    maxStamina: pool.maxStamina,
+                    isExhausted: false,
+                    resting: false,
+                    restClip: pool.restClip,
+                    restElapsedSec: 0,
                     restRemainingSec: 0
                 };
             }
 
-            if (!hasRaw) {
+            if (ctx && (ctx.dizzy || ctx.poseState === 'spinFall')) {
+                if (isFinite(ctx.hotspotX) && isFinite(ctx.hotspotY)) {
+                    guideX = ctx.hotspotX;
+                    guideY = ctx.hotspotY;
+                    hasGuide = true;
+                }
+                pool.step(stepDt * 0.35, 'spinFall', {preventExhaust: true});
                 return {
                     active: true,
-                    state,
+                    capped,
+                    state: 'chasing',
                     guideX,
                     guideY,
                     shouldMove: false,
                     trigger: null,
-                    walkedSec,
-                    staminaLimitSec,
+                    holdRest: false,
+                    stamina: pool.stamina,
+                    maxStamina: pool.maxStamina,
+                    isExhausted: false,
+                    resting: false,
+                    restClip: pool.restClip,
+                    restElapsedSec: 0,
                     restRemainingSec: 0
                 };
             }
 
-            const width = (ctx && ctx.width) || 1280;
-            const height = (ctx && ctx.height) || 800;
-            const scale = (ctx && ctx.scale > 0) ? ctx.scale : 0.78;
-            const maxSpeed = profile.maxChaseSpeed != null ? profile.maxChaseSpeed : 95;
-            const moveDt = Math.min(stepDt, maxStepDt);
-            const maxStep = maxSpeed * scale * moveDt;
-            const dx = rawX - guideX;
-            const dy = rawY - guideY;
-            const dist = Math.hypot(dx, dy);
             let moved = 0;
-            if (dist > 0.5) {
-                const stepLen = Math.min(dist, maxStep);
-                guideX = clamp(guideX + (dx / dist) * stepLen, 0, width);
-                guideY = clamp(guideY + (dy / dist) * stepLen, 0, height);
-                moved = stepLen;
+            if (hasRaw) {
+                if (capped) {
+                    const width = (ctx && ctx.width) || 1280;
+                    const height = (ctx && ctx.height) || 800;
+                    const scale = (ctx && ctx.scale > 0) ? ctx.scale : 0.78;
+                    const maxSpeed = profile.maxChaseSpeed != null ? profile.maxChaseSpeed : 95;
+                    const moveDt = Math.min(stepDt, maxStepDt);
+                    const maxStep = maxSpeed * scale * moveDt;
+                    const dx = rawX - guideX;
+                    const dy = rawY - guideY;
+                    const dist = Math.hypot(dx, dy);
+                    if (dist > 0.5) {
+                        const stepLen = Math.min(dist, maxStep);
+                        guideX = clamp(guideX + (dx / dist) * stepLen, 0, width);
+                        guideY = clamp(guideY + (dy / dist) * stepLen, 0, height);
+                        moved = stepLen;
+                    }
+                } else {
+                    guideX = rawX;
+                    guideY = rawY;
+                }
             }
 
-            const activelyChasing = moved > 0.25 || (ctx && ctx.poseState === 'walk');
-            if (activelyChasing && !(ctx && ctx.heldYarn)) {
-                walkedSec += Math.min(stepDt, 0.1);
-            }
-            if (walkedSec >= staminaLimitSec && !(ctx && ctx.heldYarn)) {
+            const pose = (ctx && ctx.poseState) || 'idle';
+            const actionKey = pose === 'run'
+                ? 'run'
+                : (pose === 'walk' || (capped && moved > 0.25) ? 'walk' : pose);
+            pool.step(stepDt, actionKey, {heldYarn: !!(ctx && ctx.heldYarn)});
+
+            if (pool.stamina <= 0 && !(ctx && ctx.heldYarn)) {
                 if (ctx && isFinite(ctx.hotspotX) && isFinite(ctx.hotspotY)) {
+                    const width = (ctx && ctx.width) || 1280;
+                    const height = (ctx && ctx.height) || 800;
                     guideX = clamp(ctx.hotspotX, 0, width);
                     guideY = clamp(ctx.hotspotY, 0, height);
                 }
                 state = 'resting';
-                restRemainingSec = drawRange(
-                    profile.restMinSec != null ? profile.restMinSec : 3.5,
-                    profile.restMaxSec != null ? profile.restMaxSec : 6.0
-                );
+                restElapsedSec = 0;
+                const clip = pool.restClip || 'bellyPant';
                 return {
                     active: true,
+                    capped,
                     state,
                     guideX,
                     guideY,
-                    shouldMove: true,
-                    trigger: 'lieDown',
-                    walkedSec,
-                    staminaLimitSec,
-                    restRemainingSec
+                    shouldMove: false,
+                    trigger: clip,
+                    holdRest: clip === 'lieDown',
+                    stamina: 0,
+                    maxStamina: pool.maxStamina,
+                    isExhausted: true,
+                    resting: true,
+                    restClip: clip,
+                    restElapsedSec: 0,
+                    restRemainingSec: pool.estimateRestRemaining(0)
                 };
             }
 
             return {
                 active: true,
+                capped,
                 state,
                 guideX,
                 guideY,
-                shouldMove: moved > 0,
+                shouldMove: capped && moved > 0,
                 trigger: null,
-                walkedSec,
-                staminaLimitSec,
+                holdRest: false,
+                stamina: pool.stamina,
+                maxStamina: pool.maxStamina,
+                isExhausted: false,
+                resting: false,
+                restClip: pool.restClip,
+                restElapsedSec: 0,
                 restRemainingSec: 0
             };
         }
@@ -615,6 +852,7 @@
         function getState() {
             return {
                 active: isActive(),
+                capped: isCapped(),
                 state,
                 guideX,
                 guideY,
@@ -622,17 +860,20 @@
                 rawX,
                 rawY,
                 hasRaw,
-                walkedSec,
-                staminaLimitSec,
-                restRemainingSec,
+                stamina: pool.stamina,
+                maxStamina: pool.maxStamina,
+                isExhausted: state === 'resting',
+                resting: state === 'resting',
+                restClip: pool.restClip,
+                restElapsedSec,
+                restRemainingSec: state === 'resting' ? pool.estimateRestRemaining(restElapsedSec) : 0,
                 wakeRemainingSec
             };
         }
 
-        if (isActive()) reset(undefined, undefined, false);
-
         return {
             isActive,
+            isCapped,
             setProfile,
             reset,
             anchor,
@@ -640,14 +881,84 @@
             step,
             getState,
             get state() { return state; },
-            get walkedSec() { return walkedSec; },
-            get staminaLimitSec() { return staminaLimitSec; },
-            get restRemainingSec() { return restRemainingSec; }
+            get stamina() { return pool.stamina; },
+            get maxStamina() { return pool.maxStamina; },
+            get isExhausted() { return state === 'resting'; },
+            get resting() { return state === 'resting'; },
+            get restClip() { return pool.restClip; },
+            get restElapsedSec() { return restElapsedSec; },
+            get restRemainingSec() { return state === 'resting' ? pool.estimateRestRemaining(restElapsedSec) : 0; }
         };
     }
 
+    const personalities = {
+        wubai: {choices: ['squint', 'grumpy', 'wide', 'happy', 'blank'], delay: 2.5, jitter: 3.5},
+        yuanbao: {choices: ['blank', 'squint', 'happy'], delay: 9, jitter: 9},
+        cola: {choices: ['wide', 'squint', 'happy'], delay: 8, jitter: 8}
+    };
+    const agentExpressions = {
+        thinking: 'squint', tool_running: 'wide', waiting_approval: 'grumpy', completed: 'happy'
+    };
+    const protectedClips = new Set(['sleep', 'lieDown', 'wake', 'spinFall', 'dangling', 'bellyPant']);
+    const relaxedClips = new Set(['idle', 'walk', 'run', 'sit', 'stretch']);
+
+    // Own the envelope per stage. Never mutate the controller's blend source.
+    function createExpressions(options = {}) {
+        const rng = options.rng || Math.random;
+        let coat, profile, current, weight, remaining, spontaneous, previous;
+        function reset(nextCoat) {
+            coat = nextCoat;
+            profile = personalities[coat];
+            current = spontaneous = previous = null;
+            weight = 0;
+            remaining = profile ? profile.delay + rng() * profile.jitter : 0;
+        }
+        function step(dt, nextCoat, clip, agent) {
+            if (coat !== nextCoat) reset(nextCoat);
+            if (!profile) return null;
+            if (protectedClips.has(clip)) {
+                current = spontaneous = null;
+                weight = 0;
+                remaining = profile.delay;
+                return null;
+            }
+            let target = clip === 'purr360' ? 'happy' : agentExpressions[agent];
+            if (target || agent !== 'idle' || !relaxedClips.has(clip)) {
+                spontaneous = null;
+                remaining = profile.delay;
+            } else {
+                remaining -= dt;
+                if (remaining <= 0) {
+                    if (spontaneous) {
+                        spontaneous = null;
+                        remaining = profile.delay + rng() * profile.jitter;
+                    } else {
+                        const choices = profile.choices.filter(name => name !== previous);
+                        spontaneous = previous = choices[Math.min(choices.length - 1, Math.floor(rng() * choices.length))];
+                        remaining = 1.8 + rng() * 1.8;
+                    }
+                }
+                target = spontaneous;
+            }
+            // Fade the previous emotion out before bringing in a different one.
+            if (current && current !== target) {
+                weight = Math.max(0, weight - dt / 0.22);
+                if (!weight) current = null;
+            } else if (target) {
+                current = target;
+                weight = Math.min(1, weight + dt / 0.28);
+            }
+            return current ? {name: current, weight: weight * weight * (3 - 2 * weight)} : null;
+        }
+        return {step, reset};
+    }
+
+    const StaminaPool = {create: createStaminaPool, DEFAULTS: STAMINA_DEFAULTS, ACTION_CLIPS};
     const PlayPacer = {create: createPlayPacer};
-    const CatRoam = {create, PAUSE_ACTIONS, PlayPacer};
+    const ExpressionController = {create: createExpressions};
+    const CatRoam = {create, PAUSE_ACTIONS, PlayPacer, ExpressionController, StaminaPool};
+    G.StaminaPool = StaminaPool;
+    G.ExpressionController = ExpressionController;
     G.PlayPacer = PlayPacer;
     G.CatRoam = CatRoam;
     if (typeof module !== 'undefined') module.exports = CatRoam;

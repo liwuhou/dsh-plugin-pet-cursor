@@ -11,6 +11,10 @@
         'waiting_approval', 'completed', 'error'
     ]);
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const stateAliases = new Map([
+        ['tool', 'tool_running'], ['waiting', 'waiting_approval'],
+        ['needs-you', 'waiting_approval'], ['done', 'completed']
+    ]);
 
     function create(options) {
         const opts = options || {};
@@ -41,8 +45,145 @@
         const cancelFrame = opts.cancelFrame || (id => G.cancelAnimationFrame(id));
         const nowFn = opts.now || (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 
-        const roam = CatRoamRef.create(opts.roamOptions || {});
-        const playPacer = PlayPacerRef ? PlayPacerRef.create(opts.playPacerOptions || {}) : null;
+        const staminaPool = CatRoamRef.StaminaPool ? CatRoamRef.StaminaPool.create(opts.staminaOptions || {}) : null;
+        const roam = CatRoamRef.create(Object.assign({}, opts.roamOptions || {}, staminaPool ? {staminaPool} : {}));
+        const expressions = CatRoamRef.ExpressionController?.create(opts.expressionOptions);
+        const presets = opts.CatExpressions || CatRigRef.expressions || G.CatExpressions;
+        let expression = null;
+        const playPacer = PlayPacerRef
+            ? PlayPacerRef.create(Object.assign({}, opts.playPacerOptions || {}, staminaPool ? {staminaPool} : {}))
+            : null;
+        const GAZE_PROTECTED = new Set(['sleep', 'lieDown', 'bellyPant', 'spinFall', 'dangling']);
+        const rawShake = CatControllerRef && CatControllerRef.Shake ? new CatControllerRef.Shake() : null;
+        let rawOrbit = [];
+        let rawPointer = {x: 0, y: 0, valid: false};
+        let shakeCooldownUntil = -1e9;
+        let purrCooldownUntil = -1e9;
+        let wasSpinFall = false;
+        let gazeX = 0;
+        let gazeY = 0;
+        let lastRenderedPose = null;
+
+        function resetRawGestureState(clearPointer) {
+            if (rawShake) rawShake.reset();
+            rawOrbit.length = 0;
+            if (clearPointer) {
+                rawPointer.valid = false;
+                shakeCooldownUntil = -1e9;
+                purrCooldownUntil = -1e9;
+                wasSpinFall = false;
+                gazeX = 0;
+                gazeY = 0;
+                lastRenderedPose = null;
+            }
+        }
+
+        function detectOrbitSpin(x, y, ts) {
+            while (rawOrbit.length > 0 && ts - rawOrbit[0].t > 1200) rawOrbit.shift();
+            if (rawOrbit.length > 0) {
+                const prev = rawOrbit[rawOrbit.length - 1];
+                if (ts - prev.t > 260) rawOrbit = [];
+                else if (Math.hypot(x - prev.x, y - prev.y) < 3) return false;
+            }
+            rawOrbit.push({x, y, t: ts});
+            if (rawOrbit.length > 120) rawOrbit.splice(0, rawOrbit.length - 120);
+            const n = rawOrbit.length;
+            if (n < 12) return false;
+            const spanSec = (rawOrbit[n - 1].t - rawOrbit[0].t) / 1000;
+            if (spanSec < 0.22) return false;
+            let cx = 0;
+            let cy = 0;
+            let pathLen = 0;
+            for (let i = 0; i < n; i += 1) {
+                cx += rawOrbit[i].x;
+                cy += rawOrbit[i].y;
+                if (i > 0) pathLen += Math.hypot(rawOrbit[i].x - rawOrbit[i - 1].x, rawOrbit[i].y - rawOrbit[i - 1].y);
+            }
+            cx /= n;
+            cy /= n;
+            if (pathLen < 420 || pathLen / spanSec < 550) return false;
+            let rSum = 0;
+            for (let i = 0; i < n; i += 1) rSum += Math.hypot(rawOrbit[i].x - cx, rawOrbit[i].y - cy);
+            if (rSum / n < 22) return false;
+            let signedSum = 0;
+            let absSum = 0;
+            let prevAngle = null;
+            for (let i = 0; i < n; i += 1) {
+                const rx = rawOrbit[i].x - cx;
+                const ry = rawOrbit[i].y - cy;
+                if (Math.hypot(rx, ry) < 14) continue;
+                const ang = Math.atan2(ry, rx);
+                if (prevAngle !== null) {
+                    const d = Math.atan2(Math.sin(ang - prevAngle), Math.cos(ang - prevAngle));
+                    signedSum += d;
+                    absSum += Math.abs(d);
+                }
+                prevAngle = ang;
+            }
+            return Math.abs(signedSum) >= 1.8 * Math.PI * 2 && absSum > 0 && Math.abs(signedSum) / absSum >= 0.78;
+        }
+
+        function feedRawShake(x, y, t) {
+            if (mode !== 'play' || !cat || draggingCat || held) return;
+            const resting = (playPacer && (playPacer.state === 'resting' || playPacer.state === 'waking'))
+                || cat.state === 'bellyPant'
+                || (cat.isHoldingRest && cat.isHoldingRest());
+            if (resting || cat.state === 'spinFall') return;
+            const ts = Math.max(t, testClock);
+            let res = null;
+            if (rawShake && rawShake.add(x, y, ts)) {
+                res = rawShake.read(ts);
+            }
+            const orbitHard = detectOrbitSpin(x, y, ts);
+            const kind = orbitHard ? 'hard' : (res && res.kind);
+            if (kind === 'hard' && ts >= shakeCooldownUntil) {
+                cat.trigger('spinFall');
+                shakeCooldownUntil = ts + 4800;
+                resetRawGestureState(false);
+                if (playPacer && typeof playPacer.anchor === 'function') {
+                    const hs = getCatHotspot();
+                    playPacer.anchor(hs.x, hs.y);
+                }
+            } else if (kind === 'soft' && ts >= purrCooldownUntil && ts >= shakeCooldownUntil && cat.state !== 'purr360') {
+                cat.trigger('purr360');
+                purrCooldownUntil = ts + 3800;
+                resetRawGestureState(false);
+            }
+        }
+
+        function applyPlayLaserGaze(basePose, p, dt) {
+            if (mode !== 'play' || !rawPointer.valid || GAZE_PROTECTED.has(p.state)) {
+                gazeX = 0;
+                gazeY = 0;
+                return basePose;
+            }
+            const yaw = p.pose && p.pose.root ? p.pose.root.yaw : -Math.PI / 4;
+            const refDist = Math.max(80, 140 * scale);
+            const headScreenX = p.x + Math.sin(yaw) * 18 * scale;
+            const headScreenY = p.y - 42 * scale;
+            const sx = rawPointer.x - headScreenX;
+            const sy = rawPointer.y - headScreenY;
+            const dxW = rawPointer.x - p.x;
+            const dzW = (rawPointer.y - p.y) / sin;
+            const cy = Math.cos(yaw);
+            const syaw = Math.sin(yaw);
+            const sideGround = dxW * cy - dzW * syaw;
+            const fwdGround = dxW * syaw + dzW * cy;
+            const horizAngle = Math.atan2(sideGround, Math.max(refDist * 0.45, Math.abs(fwdGround) + refDist * 0.35));
+            const screenHoriz = Math.atan2(sx * (cy >= -0.2 ? 1 : -1), refDist * 0.85);
+            const frontWeight = clamp((cy + 0.35) / 0.85, 0, 1);
+            const targetLookX = clamp((horizAngle * (1 - frontWeight) + screenHoriz * frontWeight) * 1.15, -1, 1);
+            const targetLookY = clamp(Math.atan2(-sy, refDist * 0.85) * 1.2, -1, 1);
+            const smooth = 1 - Math.exp(-Math.min(dt, 0.25) / 0.06);
+            gazeX += (targetLookX - gazeX) * smooth;
+            gazeY += (targetLookY - gazeY) * smooth;
+            const out = CatClipsRef.tools ? CatClipsRef.tools.clone(basePose) : JSON.parse(JSON.stringify(basePose));
+            out.eyes.lookX = clamp(gazeX, -1, 1);
+            out.eyes.lookY = clamp(gazeY, -1, 1);
+            out.head.yaw = (out.head.yaw || 0) + clamp(gazeX * 0.26, -0.26, 0.26);
+            out.head.pitch = (out.head.pitch || 0) + clamp(-gazeY * 0.16, -0.16, 0.16);
+            return out;
+        }
 
         let mode = 'work';
         let coat = 'black';
@@ -122,25 +263,42 @@
 
         function applyCoat(nextCoat) {
             if (!nextCoat || !CatRigRef.COATS[nextCoat]) return false;
+            const changed = nextCoat !== coat;
+            if (changed && (cat?.state === 'bellyPant' || cat?.isHoldingRest?.())) {
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
+                else cat.trigger('idle');
+            }
             coat = nextCoat;
             CatRigRef.coat = coat;
             CatClipsRef.animal = CatRigRef.animal;
             const nextBehavior = getCoatBehavior(coat);
-            if (nextBehavior !== activeBehavior) {
+            const staminaCfg = typeof CatRigRef.getStaminaConfig === 'function'
+                ? CatRigRef.getStaminaConfig(coat)
+                : (nextBehavior && nextBehavior.stamina) || null;
+            if (changed || nextBehavior !== activeBehavior || !initializedBehavior) {
+                initializedBehavior = true;
                 activeBehavior = nextBehavior;
+                if (staminaPool && typeof staminaPool.setConfig === 'function') {
+                    staminaPool.setConfig(staminaCfg, true);
+                }
                 if (typeof roam.setProfile === 'function') {
                     roam.setProfile(activeBehavior ? activeBehavior.roam : null);
                 }
+                if (typeof roam.setStaminaConfig === 'function') {
+                    roam.setStaminaConfig(staminaCfg, true);
+                }
                 if (playPacer) {
                     const hs = cat ? getCatHotspot() : {x: undefined, y: undefined};
-                    playPacer.setProfile(activeBehavior ? activeBehavior.play : null, hs.x, hs.y);
+                    playPacer.setProfile(activeBehavior ? activeBehavior.play : null, staminaCfg, hs.x, hs.y);
                 }
                 restPawPendingFlop = false;
+                resetRawGestureState(true);
                 applyTuneForMode(mode);
             }
             return true;
         }
 
+        let initializedBehavior = false;
         applyCoat(coat);
 
         function applyTuneForMode(m) {
@@ -287,6 +445,7 @@
 
             if (effectiveState === 'waiting_approval') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.setLoading(false);
                 cat.drop();
@@ -304,6 +463,7 @@
                 }
             } else if (effectiveState === 'error') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.setLoading(false);
                 cat.drop();
@@ -312,17 +472,20 @@
                 transientRemaining = 3.6;
             } else if (effectiveState === 'tool_running') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.setLoading(false);
                 if (!toolYarn) spawnToolYarn(now);
             } else if (effectiveState === 'thinking') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.drop();
                 clearToolYarn();
                 cat.setLoading(true);
             } else if (effectiveState === 'streaming') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.setLoading(false);
                 cat.drop();
@@ -330,6 +493,7 @@
                 cat.trigger('sit');
             } else if (effectiveState === 'completed') {
                 roam.suspend();
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 stopCatInPlace(now);
                 cat.setLoading(false);
                 cat.drop();
@@ -345,7 +509,7 @@
 
         function setAgentState(payload) {
             const p = typeof payload === 'string' ? {state: payload} : (payload || {});
-            const nextState = AGENT_STATES.has(p.state) ? p.state : 'idle';
+            const nextState = AGENT_STATES.has(p.state) ? p.state : stateAliases.get(p.state) || 'idle';
             const nextSeq = p.seq != null ? p.seq : null;
             const changed = nextState !== agentState || nextSeq !== agentSeq;
             agentState = nextState;
@@ -398,9 +562,15 @@
             if (c.mode === 'work' || c.mode === 'play' || c.mode === 'paused') {
                 const prevMode = mode;
                 mode = c.mode;
+                if (mode !== prevMode) {
+                    expression = null;
+                    expressions?.reset(coat);
+                }
                 applyTuneForMode(mode);
                 if (mode === 'paused') {
                     roam.reset();
+                    resetRawGestureState(true);
+                    if (staminaPool) staminaPool.reset();
                     if (playPacer) playPacer.reset(undefined, undefined, false);
                     restPawPendingFlop = false;
                     stopLoop();
@@ -417,6 +587,8 @@
                 const now = nowFn();
                 if (prevMode !== mode) {
                     roam.reset(catX, catY);
+                    resetRawGestureState(true);
+                    if (staminaPool) staminaPool.reset();
                     draggingCat = false;
                     clearYarn();
                     clearToolYarn();
@@ -624,7 +796,9 @@
                         pawDelay = 0.35;
                     }
                 }
+                if (staminaPool) staminaPool.step(dt, cat ? cat.state : lastPoseState, {preventExhaust: true});
             } else if (effectiveState === 'error' || effectiveState === 'completed') {
+                if (staminaPool) staminaPool.step(dt, cat ? cat.state : lastPoseState, {preventExhaust: true});
                 transientRemaining -= dt;
                 if (transientRemaining <= 0) {
                     transientRemaining = 0;
@@ -636,6 +810,7 @@
                     mode,
                     agentState: effectiveState,
                     dragging: draggingCat,
+                    poseState: cat ? cat.state : lastPoseState,
                     x: catX,
                     y: catY,
                     width: vpWidth,
@@ -644,6 +819,8 @@
                     cat,
                     stopInPlace: () => stopCatInPlace(now)
                 });
+            } else if (staminaPool) {
+                staminaPool.step(dt, cat ? cat.state : lastPoseState, {preventExhaust: true});
             }
         }
 
@@ -674,6 +851,12 @@
         function stepPlayPacer(subDt, tCursor) {
             if (!cat || !playPacer || !playPacer.isActive()) return;
             const prevState = playPacer.state;
+            const isDizzy = cat.state === 'spinFall';
+            if (wasSpinFall && !isDizzy && typeof playPacer.anchor === 'function') {
+                const freshHs = getCatHotspot();
+                playPacer.anchor(freshHs.x, freshHs.y);
+            }
+            wasSpinFall = isDizzy;
             const hs = getCatHotspot();
             const res = playPacer.step(subDt, {
                 scale,
@@ -684,16 +867,18 @@
                 hotspotX: hs.x,
                 hotspotY: hs.y,
                 heldYarn: held,
+                dizzy: isDizzy,
                 poseState: cat.state || lastPoseState
             });
-            if (res.trigger === 'lieDown') {
+            const restClip = (playPacer && playPacer.restClip) || activeBehavior?.stamina?.restClip || activeBehavior?.play?.restClip || 'bellyPant';
+            if (res.trigger === restClip) {
                 stopCatInPlace(tCursor);
-                cat.trigger('lieDown');
+                cat.trigger(restClip, !!res.holdRest);
                 restPawPendingFlop = false;
             } else if (res.trigger === 'wake') {
                 restPawPendingFlop = false;
                 cat.trigger('wake');
-            } else if (prevState === 'waking' && res.state === 'chasing') {
+            } else if (prevState !== 'chasing' && res.state === 'chasing') {
                 stopCatInPlace(tCursor);
                 cat.trigger('idle');
                 const freshHs = getCatHotspot();
@@ -709,10 +894,10 @@
                     lastMove = {x: res.guideX, y: res.guideY};
                 }
             }
-            if (res.state === 'resting' && restPawPendingFlop && cat.state === 'idle' && res.restRemainingSec > 0.8) {
+            if (res.state === 'resting' && restPawPendingFlop && cat.state === 'idle') {
                 restPawPendingFlop = false;
                 stopCatInPlace(tCursor);
-                cat.trigger('lieDown');
+                cat.trigger(restClip, restClip === 'lieDown');
             }
         }
 
@@ -743,6 +928,8 @@
             CatClipsRef.animal = CatRigRef.animal;
 
             if (draggingCat) {
+                expression = null;
+                expressions?.step(0, coat, 'dangling', 'idle');
                 renderDangling(Math.min(0.05, totalDt));
             } else {
                 const p = stepSimulation(totalDt, now);
@@ -753,7 +940,15 @@
                 ctx.clearRect(0, 0, 300, 300);
                 ctx.save();
                 ctx.translate(-x, -y);
-                CatRigRef.draw(ctx, p.pose, {x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
+                expression = expressions?.step(Math.min(totalDt, 0.25), coat, p.state,
+                    mode === 'work' ? effectiveState : 'idle');
+                const exprPose = expression && presets ? presets.apply(p.pose, expression.name, expression.weight) : p.pose;
+                const pose = applyPlayLaserGaze(exprPose, p, totalDt);
+                lastRenderedPose = {
+                    eyes: {lookX: pose.eyes.lookX, lookY: pose.eyes.lookY},
+                    head: {yaw: pose.head.yaw, pitch: pose.head.pitch}
+                };
+                CatRigRef.draw(ctx, pose, {x: p.x, y: p.y, scale: p.scale, view: [0, 0, vpWidth, vpHeight]});
                 ctx.restore();
                 lastPoseState = p.state;
                 const visualY = p.y - (p.state === 'sleep' ? 14 : 26) * scale;
@@ -817,25 +1012,35 @@
                 ensureLoop();
             }
             cat.setScale(scale);
+            if (mode === 'play' && isFinite(x) && isFinite(y)) {
+                rawPointer.x = x;
+                rawPointer.y = y;
+                rawPointer.valid = true;
+                if (!action && !held) feedRawShake(x, y, now);
+            }
             if (mode === 'play' && playPacer && playPacer.isActive()) {
                 playPacer.setRawTarget(x, y);
-                if (action === 'drag' && !held) {
-                    const st = playPacer.getState();
-                    beginYarn(st.hasGuide ? st.guideX : x, st.hasGuide ? st.guideY : y, scale);
+                const restingOrWaking = playPacer.state === 'resting' || playPacer.state === 'waking' || cat.state === 'spinFall';
+                if (restingOrWaking || playPacer.isCapped()) {
+                    if (action === 'drag' && !held) {
+                        const st = playPacer.getState();
+                        beginYarn(st.hasGuide ? st.guideX : x, st.hasGuide ? st.guideY : y, scale);
+                    }
+                    if (action === 'drop' && held) releaseYarn(now);
+                    if (action === 'drag' || action === 'drop') return;
+                    if (action === 'scroll') {
+                        if (playPacer.state === 'resting') return;
+                        cat.scroll(dx, dy, now);
+                    } else if (action) {
+                        const st = playPacer.getState();
+                        const hs = getCatHotspot();
+                        const px = st.hasGuide ? st.guideX : hs.x;
+                        const py = st.hasGuide ? st.guideY : hs.y;
+                        if (st.state === 'resting') restPawPendingFlop = true;
+                        cat.press(action, px, py, now);
+                    }
+                    return;
                 }
-                if (action === 'drop' && held) releaseYarn(now);
-                if (action === 'drag' || action === 'drop') return;
-                if (action === 'scroll') {
-                    cat.scroll(dx, dy, now);
-                } else if (action) {
-                    const st = playPacer.getState();
-                    const hs = getCatHotspot();
-                    const px = st.hasGuide ? st.guideX : hs.x;
-                    const py = st.hasGuide ? st.guideY : hs.y;
-                    if (st.state === 'resting') restPawPendingFlop = true;
-                    cat.press(action, px, py, now);
-                }
-                return;
             }
             if (!lastMove || x !== lastMove.x || y !== lastMove.y) {
                 cat.pointerMove(x, y, now);
@@ -856,6 +1061,7 @@
             restPawPendingFlop = false;
             clearToolYarn();
             if (cat) {
+                if (typeof cat.cancelRest === 'function') cat.cancelRest();
                 cat.setLoading(false);
                 cat.drop();
             }
@@ -902,6 +1108,7 @@
 
         function petCat() {
             if (mode === 'paused') return;
+            if (mode === 'play' && playPacer?.state === 'resting') return;
             const now = nowFn();
             ensureCat(undefined, undefined, now);
             roam.notifyInteraction();
@@ -918,6 +1125,7 @@
             stopLoop();
             draggingCat = false;
             roam.reset();
+            resetRawGestureState(true);
             if (playPacer) playPacer.reset(undefined, undefined, false);
             restPawPendingFlop = false;
             clearYarn();
@@ -954,8 +1162,15 @@
                 alertAcked,
                 alertSeq: agentSeq,
                 poseState: lastPoseState,
+                expression,
+                gaze: {x: gazeX, y: gazeY},
+                lastRenderedPose,
                 roamState: roam.state,
                 playPacerState: playPacer ? playPacer.getState() : null,
+                stamina: staminaPool ? staminaPool.stamina : 100,
+                maxStamina: staminaPool ? staminaPool.maxStamina : 100,
+                isExhausted: mode === 'play' ? !!(playPacer && playPacer.isExhausted) : (roam.state === 'exhausted'),
+                resting: mode === 'play' ? !!(playPacer && playPacer.resting) : (roam.state === 'exhausted'),
                 targetFps: targetFpsForCurrentState(),
                 draggingCat,
                 catX,

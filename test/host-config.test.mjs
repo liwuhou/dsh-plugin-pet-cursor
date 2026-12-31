@@ -151,7 +151,7 @@ test('config persistence, corrupted JSON normalization, and macOS < 14 window fa
   }
 })
 
-test('POST /api/pet-cursor/config accepts all 9 valid coats and rejects invalid values with HTTP 400', async () => {
+test('POST /api/pet-cursor/config accepts all 10 valid coats and rejects invalid values with HTTP 400', async () => {
   const dshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'catcursor-coats-'))
   try {
     const ctx = createMockCtx()
@@ -159,6 +159,8 @@ test('POST /api/pet-cursor/config accepts all 9 valid coats and rejects invalid 
     const host = createCatCursorHost(ctx, { packageRoot: PACKAGE_ROOT, dshHome, companion })
     const route = ctx.routes.get('/api/pet-cursor/config')
 
+    assert.equal(COATS.length, 10)
+    assert.ok(COATS.includes('wubai'))
     for (const coat of COATS) {
       const res = await route.fetch(new Request('http://dsh.internal/api/pet-cursor/config', {
         method: 'POST',
@@ -196,8 +198,8 @@ test('POST /api/pet-cursor/config accepts all 9 valid coats and rejects invalid 
       body: '{invalid',
     }))
     assert.equal(badJson.status, 400)
-    // Last valid coat ('yuanbao') must remain untouched after rejected requests
-    assert.equal(host.getConfig().coat, 'yuanbao')
+    // Last valid coat ('wubai') must remain untouched after rejected requests
+    assert.equal(host.getConfig().coat, 'wubai')
     await host.dispose()
   } finally {
     fs.rmSync(dshHome, { recursive: true, force: true })

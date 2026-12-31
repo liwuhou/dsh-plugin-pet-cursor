@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { verifyTarball } from '../scripts/verify-pack.mjs'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const ALL_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao']
+const ALL_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai']
 const EXPECTED_ANIMALS = {
   black: { animal: 'cat', bubble: 'MEOW!' },
   orange: { animal: 'cat', bubble: 'MEOW!' },
@@ -21,6 +21,7 @@ const EXPECTED_ANIMALS = {
   rabbit: { animal: 'rabbit', bubble: 'THUMP!' },
   cola: { animal: 'cat_cola', bubble: 'MEOW!' },
   yuanbao: { animal: 'cat_yuanbao', bubble: 'MEOW!' },
+  wubai: { animal: 'cat_wubai', bubble: 'MEOW!' },
 }
 
 function matchSimpleSelector(el, selector) {
@@ -331,7 +332,7 @@ function buildSyntheticTgz(entries, extraRaw = Buffer.alloc(0)) {
   return zlib.gzipSync(Buffer.concat(chunks))
 }
 
-test('client.js registration contract, locale parity (9 pets & 7 states), and CSS token purity', () => {
+test('client.js registration contract, locale parity (10 pets & 7 states), and CSS token purity', () => {
   const doc = createMockDocument()
   const { React } = createFakeReact()
   let registered = null
@@ -369,6 +370,8 @@ test('client.js registration contract, locale parity (9 pets & 7 states), and CS
     assert.ok(mod.zh[`coat.${coat}`], `missing zh coat.${coat}`)
     assert.ok(mod.en[`coat.${coat}`], `missing en coat.${coat}`)
   }
+  assert.equal(mod.zh['coat.wubai'], '银渐层·五百')
+  assert.equal(mod.en['coat.wubai'], 'Silver Shaded (Wubai)')
   for (const st of ['idle', 'thinking', 'streaming', 'tool_running', 'waiting_approval', 'completed', 'error']) {
     assert.ok(mod.zh[`status.${st}`], `missing zh status.${st}`)
     assert.ok(mod.en[`status.${st}`], `missing en status.${st}`)
@@ -438,7 +441,7 @@ test('client.js registration contract, locale parity (9 pets & 7 states), and CS
   assert.equal(disposedLocale, true)
 })
 
-test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scopes, toggles, and macOS < 14 notice', () => {
+test('quick-popover.js renders all 10 pets in 2x5 grid, 3 modes, 3 scales, 2 scopes, toggles, and macOS < 14 notice', () => {
   const { React } = createFakeReact()
   const sandbox = { globalThis: null, module: { exports: {} } }
   sandbox.globalThis = sandbox
@@ -471,10 +474,14 @@ test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scop
   }
   const yuanbaoBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-coat-yuanbao')
   yuanbaoBtn.props.onClick()
-  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ coat: 'yuanbao' }])
+  const wubaiBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-coat-wubai')
+  assert.ok(wubaiBtn, 'missing coat button for wubai')
+  wubaiBtn.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ coat: 'yuanbao' }, { coat: 'wubai' }])
   const coatGroup = nodes.find((n) => n.props?.role === 'group' && n.props?.['aria-label'] === 'section.coat')
   assert.ok(coatGroup, 'missing coat group')
-  assert.ok(String(coatGroup.props.className).includes('is-grid-3'), `expected is-grid-3 class, got ${coatGroup.props.className}`)
+  assert.ok(String(coatGroup.props.className).includes('is-grid'), `expected is-grid class, got ${coatGroup.props.className}`)
+  assert.equal(String(coatGroup.props.className).includes('is-grid-3'), false, `expected 2x5 grid without is-grid-3, got ${coatGroup.props.className}`)
 
   const screenBtn = nodes.find((n) => n.props?.['data-testid'] === 'pet-cursor-scope-screen')
   assert.equal(screenBtn.props.disabled, true)
@@ -483,7 +490,7 @@ test('quick-popover.js renders all 9 pets in 3x3 grid, 3 modes, 3 scales, 2 scop
   assert.ok(notice.children.includes('fallback.macosBelow14'))
 })
 
-test('v1.4.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host manifests, keeps native v1.3.1 frozen, and ships valid orca-icon.png', () => {
+test('v1.5.0 On Duty / 营业模式 display label keeps underlying work keys, aligns dual-host and native manifests, and ships valid orca-icon.png', () => {
   const { React } = createFakeReact()
   let registered = null
   const clientSandbox = {
@@ -560,11 +567,11 @@ test('v1.4.0 On Duty / 营业模式 display label keeps underlying work keys, al
   assert.ok(cppSrc.includes('if (s == "work")'))
 
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.4.0')
+  assert.equal(pkg.version, '1.5.0')
   const orcaManifest = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'orca-plugin.json'), 'utf8'))
   assert.equal(orcaManifest.manifestVersion, 2)
   assert.equal(orcaManifest.id, 'pet-cursor')
-  assert.equal(orcaManifest.version, '1.4.0')
+  assert.equal(orcaManifest.version, '1.5.0')
   assert.equal(orcaManifest.icon, 'Assets/orca-icon.png')
   assert.deepEqual(
     orcaManifest.capabilities.map((c) => c.kind),
@@ -575,22 +582,21 @@ test('v1.4.0 On Duty / 营业模式 display label keeps underlying work keys, al
     ['cycle-mode', 'next-coat']
   )
 
-  // Native sources/metadata stay frozen at v1.3.1 to match the reused binaries.
   const plist = fs.readFileSync(path.join(PACKAGE_ROOT, 'Info.plist'), 'utf8')
-  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.3\.1<\/string>/)
-  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>4<\/string>/)
+  assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.5\.0<\/string>/)
+  assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>5<\/string>/)
   const rc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'app.rc'), 'utf8')
-  assert.ok(rc.includes('FILEVERSION 1,3,1,0'))
-  assert.ok(rc.includes('PRODUCTVERSION 1,3,1,0'))
-  assert.ok(rc.includes('VALUE "FileVersion", "1.3.1"'))
-  assert.ok(rc.includes('VALUE "ProductVersion", "1.3.1"'))
+  assert.ok(rc.includes('FILEVERSION 1,5,0,0'))
+  assert.ok(rc.includes('PRODUCTVERSION 1,5,0,0'))
+  assert.ok(rc.includes('VALUE "FileVersion", "1.5.0"'))
+  assert.ok(rc.includes('VALUE "ProductVersion", "1.5.0"'))
 
   const hostSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'index.mjs'), 'utf8')
-  assert.equal(hostSrc.includes('1.3' + '.1'), false)
-  assert.ok(hostSrc.includes("'1.4.0'"))
+  assert.equal(hostSrc.includes("'1.4.0'"), false)
+  assert.ok(hostSrc.includes("'1.5.0'"))
   const ncSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'src', 'host', 'native-companion.mjs'), 'utf8')
-  assert.equal(ncSrc.includes('1.3' + '.1'), false)
-  assert.ok(ncSrc.includes("version = '1.4.0'"))
+  assert.equal(ncSrc.includes("version = '1.4.0'"), false)
+  assert.ok(ncSrc.includes("version = '1.5.0'"))
 
   // Verify Assets/orca-icon.png is a valid 256x256 PNG strictly < 64 KiB
   const iconBuf = fs.readFileSync(path.join(PACKAGE_ROOT, 'Assets', 'orca-icon.png'))
@@ -601,7 +607,7 @@ test('v1.4.0 On Duty / 营业模式 display label keeps underlying work keys, al
   assert.equal(iconBuf.readUInt32BE(20), 256)
 })
 
-test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 9 coats and supports drag/pet/play/pause', async () => {
+test('in-window-stage.js syncs CatClips.animal === CatRig.animal for all 10 coats and supports drag/pet/play/pause', async () => {
   const doc = createMockDocument()
   const winListeners = new Map()
   const sandbox = {
@@ -711,7 +717,7 @@ test('scripts/verify-pack.mjs passes valid tgz and rejects >8MiB, >64MiB, >=100B
   try {
     const validPath = path.join(dir, 'valid.tgz')
     fs.writeFileSync(validPath, buildSyntheticTgz([
-      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.4.0', scripts: { test: 'node --test' } }) },
+      { path: 'package/package.json', data: JSON.stringify({ name: 'dsh-plugin-pet-cursor', version: '1.5.0', scripts: { test: 'node --test' } }) },
       { path: 'package/cordis.patch.yml', data: '- insert:\n    - id: dsh-plugin-pet-cursor\n      name: dsh-plugin-pet-cursor\n' },
     ]))
     const okRes = verifyTarball(validPath)

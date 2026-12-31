@@ -9,7 +9,7 @@ import { COATS as HOST_COATS } from '../src/host/index.mjs'
 
 const require = createRequire(import.meta.url)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao']
+const EXPECTED_COATS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai']
 const bake = require(path.join(PACKAGE_ROOT, 'Windows', 'native', 'bake.cjs'))
 function loadQuickPopoverCoats() {
   const sandbox = { globalThis: null, module: { exports: {} } }
@@ -94,7 +94,7 @@ function loadStageSandbox(extra = {}) {
   return sandbox
 }
 
-test('full-stack 9-coat enum matches across cat.js, host, quick-popover, bake.cjs, main.swift, and main.cpp', () => {
+test('full-stack 10-coat enum matches across cat.js, host, quick-popover, bake.cjs, main.swift, and main.cpp', () => {
   const sandbox = loadStageSandbox()
   assert.deepEqual([...sandbox.CatRig.COAT_LIST], EXPECTED_COATS)
   assert.deepEqual([...HOST_COATS], EXPECTED_COATS)
@@ -117,14 +117,12 @@ test('full-stack 9-coat enum matches across cat.js, host, quick-popover, bake.cj
   }
 })
 
-test('CatRig behavior contract: only yuanbao carries dual-mode lazy profile, other 8 coats are null', () => {
+test('CatRig behavior contract: yuanbao and wubai carry dual-mode profiles, all 10 coats define unified stamina config', () => {
   const sandbox = loadStageSandbox()
+  const catCoats = new Set(['black', 'orange', 'cola', 'yuanbao', 'wubai'])
   for (const coat of EXPECTED_COATS) {
     const b = sandbox.CatRig.getBehavior(coat)
-    if (coat !== 'yuanbao') {
-      assert.equal(sandbox.CatRig.COATS[coat].behavior, null, `expected null behavior on ${coat}`)
-      assert.equal(b, null, `expected null getBehavior(${coat})`)
-    } else {
+    if (coat === 'yuanbao') {
       assert.deepEqual(JSON.parse(JSON.stringify(b)), {
         roam: {
           runChance: 0.05,
@@ -141,10 +139,47 @@ test('CatRig behavior contract: only yuanbao carries dual-mode lazy profile, oth
         play: {
           walkOnly: true,
           maxChaseSpeed: 95,
-          staminaMinSec: 5.0,
-          staminaMaxSec: 9.0,
-          restMinSec: 3.5,
-          restMaxSec: 6.0,
+          restClip: 'bellyPant',
+        },
+        stamina: {
+          drainScale: 4.5,
+          recoverScale: 0.85,
+          restClip: 'bellyPant',
+        },
+      })
+    } else if (coat === 'wubai') {
+      assert.deepEqual(JSON.parse(JSON.stringify(b)), {
+        roam: {
+          runChance: 0.35,
+          walkSpeed: 98,
+          runSpeed: 245,
+          maxStepDist: 230,
+          pauseMinSec: 8,
+          pauseMaxSec: 16,
+          pauseActions: ['roll', 'stretch', 'look', 'sit', 'lieDown'],
+          sleepAfterSec: 36,
+          sleepMinSec: 90,
+          sleepMaxSec: 160,
+        },
+        play: {
+          walkOnly: false,
+          maxChaseSpeed: 240,
+          restClip: 'bellyPant',
+        },
+        stamina: {
+          drainScale: 2.6,
+          recoverScale: 1.0,
+          restClip: 'bellyPant',
+        },
+      })
+    } else {
+      assert.deepEqual(JSON.parse(JSON.stringify(b)), {
+        roam: null,
+        play: null,
+        stamina: {
+          drainScale: 1.0,
+          recoverScale: 1.2,
+          restClip: catCoats.has(coat) ? 'bellyPant' : 'lieDown',
         },
       })
     }
@@ -270,27 +305,31 @@ test('work-mode CatRoam applies Yuanbao lazy profile (5% run, <=145px step, 14-2
   assert.notEqual(roamStd.state, 'sleep', 'standard coat must not sleep after only 25s')
 })
 
-test('PlayPacer unit cycle: walk-only speed cap, 5-9s fatigue lieDown rest (3.5-6s), ignores mouse wiggle, wakes cleanly, resets', () => {
+test('PlayPacer unit cycle: walk-only speed cap, 0-100 stamina drain to bellyPant rest, recovers to >=92 (min 2.5s), wakes cleanly, resets', () => {
   const sandbox = loadStageSandbox()
-  const playProfile = sandbox.CatRig.getBehavior('yuanbao').play
-  const pacer = sandbox.PlayPacer.create({ profile: playProfile, rng: createRng([0.0, 0.0, 1.0, 1.0]) })
-  // create() drew initial staminaLimitSec=5.0s from rng[0]=0.0; keep rng sequence aligned
+  const ybBehavior = sandbox.CatRig.getBehavior('yuanbao')
+  const pacer = sandbox.PlayPacer.create({ profile: ybBehavior.play, stamina: sandbox.CatRig.getStaminaConfig('yuanbao') })
   pacer.reset(200, 200)
-  // After reset (rng[1]=0.0), stamina=5.0s; next draw on lieDown (rng[2]=1.0) -> rest=6.0s; wake (rng[3]=1.0) -> stamina=9.0s
-  assert.equal(pacer.staminaLimitSec, 5.0)
+  assert.equal(pacer.stamina, 100)
+  assert.equal(pacer.maxStamina, 100)
   pacer.setRawTarget(1200, 200)
 
   let prevX = 200
   let enteredRest = false
-  for (let i = 0; i < 60; i += 1) {
+  let walkElapsed = 0
+  for (let i = 0; i < 100; i += 1) {
+    walkElapsed += 0.1
     const out = pacer.step(0.1, { scale: 0.78, width: 1280, height: 800, hotspotX: prevX, hotspotY: 200, poseState: 'walk' })
     const moved = out.guideX - prevX
     assert.ok(moved <= 95 * 0.78 * 0.1 + 1e-6, `step ${moved} exceeded maxChaseSpeed`)
     prevX = out.guideX
-    if (out.trigger === 'lieDown') {
+    if (out.trigger === 'bellyPant') {
       enteredRest = true
       assert.equal(out.state, 'resting')
-      assert.equal(out.restRemainingSec, 6.0)
+      assert.equal(out.shouldMove, false)
+      assert.equal(out.stamina, 0)
+      assert.equal(out.isExhausted, true)
+      assert.ok(walkElapsed >= 7.5 && walkElapsed <= 8.5, `expected ~7.94s walk exhaust, got ${walkElapsed.toFixed(2)}s`)
       break
     }
   }
@@ -299,21 +338,22 @@ test('PlayPacer unit cycle: walk-only speed cap, 5-9s fatigue lieDown rest (3.5-
   // Moving mouse wildly during rest must not move guide or exit rest
   const restX = pacer.getState().guideX
   pacer.setRawTarget(100, 700)
-  const midRest = pacer.step(1.5, { scale: 0.78, width: 1280, height: 800, hotspotX: restX, hotspotY: 200, poseState: 'lieDown' })
+  const midRest = pacer.step(2.0, { scale: 0.78, width: 1280, height: 800, hotspotX: restX, hotspotY: 200, poseState: 'bellyPant' })
   assert.equal(midRest.state, 'resting')
   assert.equal(midRest.shouldMove, false)
   assert.equal(midRest.guideX, restX)
+  assert.ok(midRest.stamina > 30 && midRest.stamina < 92)
 
-  // Remaining 4.5s triggers wake (~0.35s) and redraws stamina=9.0s
-  const wakeOut = pacer.step(4.5, { scale: 0.78, width: 1280, height: 800, hotspotX: restX, hotspotY: 200, poseState: 'sleep' })
+  // Recover past threshold (92) and minRestSec (2.5s) triggers wake
+  const wakeOut = pacer.step(3.5, { scale: 0.78, width: 1280, height: 800, hotspotX: restX, hotspotY: 200, poseState: 'bellyPant' })
   assert.equal(wakeOut.trigger, 'wake')
   assert.equal(wakeOut.state, 'waking')
-  assert.equal(wakeOut.staminaLimitSec, 9.0)
+  assert.ok(wakeOut.stamina >= 92)
 
   const chasingAgain = pacer.step(0.4, { scale: 0.78, width: 1280, height: 800, hotspotX: restX, hotspotY: 200, poseState: 'wake' })
   assert.equal(chasingAgain.state, 'chasing')
 
-  // Switching to null profile disables pacing (passthrough)
+  // Switching to null profile & null stamina disables pacing (passthrough)
   pacer.setProfile(null)
   assert.equal(pacer.isActive(), false)
   pacer.setRawTarget(999, 444)
@@ -341,16 +381,20 @@ test('CatStageEngine play-mode integration: Yuanbao stays walk-only across fast 
     let sawRun = false
     let sawRest = false
     let sawWake = false
-    let sawSleepOrLie = false
-    for (let i = 0; i < 220; i += 1) {
-      const targetX = i % 2 === 0 ? 1180 : 100
-      const targetY = i % 3 === 0 ? 120 : 680
+    let sawBellyPant = false
+    let sawSleepInRest = false
+    let sawLieDownInRest = false
+    for (let i = 0; i < 340; i += 1) {
+      const targetX = Math.floor(i / 20) % 2 === 0 ? 1180 : 100
+      const targetY = Math.floor(i / 30) % 2 === 0 ? 120 : 680
       engine.input(targetX, targetY, 'yuanbao', 0.78)
       const st = engine.stepTestFrame(50)
       if (st.poseState === 'run') sawRun = true
       if (st.playPacerState.state === 'resting') {
         sawRest = true
-        if (st.poseState === 'lieDown' || st.poseState === 'sleep') sawSleepOrLie = true
+        if (st.poseState === 'bellyPant') sawBellyPant = true
+        if (st.poseState === 'sleep') sawSleepInRest = true
+        if (st.poseState === 'lieDown') sawLieDownInRest = true
       }
       if (sawRest && (st.playPacerState.state === 'waking' || st.playPacerState.state === 'chasing')) {
         sawWake = true
@@ -358,14 +402,16 @@ test('CatStageEngine play-mode integration: Yuanbao stays walk-only across fast 
     }
     assert.equal(sawRun, false, 'yuanbao must never enter run gait in play mode')
     assert.equal(sawRest, true, 'yuanbao must fatigue into resting state')
-    assert.equal(sawSleepOrLie, true, 'yuanbao must lie down / sleep while resting')
+    assert.equal(sawBellyPant, true, 'yuanbao must bellyPant while resting')
+    assert.equal(sawSleepInRest, false, 'yuanbao must never cut into sleep while fatigue resting')
+    assert.equal(sawLieDownInRest, false, 'yuanbao must never cut into lieDown while fatigue resting')
     assert.equal(sawWake, true, 'yuanbao must wake up and resume chasing after rest')
 
     // 2. Left click while resting still triggers paw tap without entering run
     engine.setConfig({ mode: 'paused' })
     engine.setConfig({ mode: 'play', coat: 'yuanbao', scale: 0.78 })
-    for (let i = 0; i < 120; i += 1) {
-      engine.input(1180, 400, 'yuanbao', 0.78)
+    for (let i = 0; i < 220; i += 1) {
+      engine.input(Math.floor(i / 20) % 2 === 0 ? 1180 : 100, 400, 'yuanbao', 0.78)
       const st = engine.stepTestFrame(50)
       if (st.playPacerState.state === 'resting') break
     }
@@ -379,12 +425,13 @@ test('CatStageEngine play-mode integration: Yuanbao stays walk-only across fast 
     }
     assert.equal(sawPawInRest, true, 'left click while resting should still swat paw')
 
-    // 3. Switching coat to cola resets PlayPacer and allows normal passthrough running
+    // 3. Switching coat to cola resets PlayPacer (still stamina-active, uncapped) and allows normal running
     engine.setConfig({ mode: 'play', coat: 'cola', scale: 0.78 })
-    assert.equal(engine.getTestState().playPacerState.active, false)
+    assert.equal(engine.getTestState().playPacerState.capped, false)
+    assert.equal(engine.getTestState().stamina, 100)
     let colaRan = false
     for (let i = 0; i < 40; i += 1) {
-      engine.input(i % 2 === 0 ? 120 : 1180, 400, 'cola', 0.78)
+      engine.input(Math.floor(i / 10) % 2 === 0 ? 120 : 1180, 400, 'cola', 0.78)
       const st = engine.stepTestFrame(50)
       if (st.poseState === 'run') colaRan = true
     }
@@ -421,7 +468,10 @@ test('yuanbao play-mode post-wake 1200px distant-pointer chase (20s) has 0 run f
   // 1. Fatigue rest -> move pointer 1200px away -> wake -> continuous chase (20s total)
   for (const dtMs of [16.67, 25]) {
     const budget = 95 * 0.78 * (dtMs / 1000)
-    const maxAllowedJump = budget * 1.5
+    // Waking from bellyPant retains prior heading instead of pre-rotating like lieDown,
+    // so a 108-deg turnaround leash swing peaks around 1.60x budget (1.97px at dt=16.67ms),
+    // whereas a wake teleport bug is >10px; main.swift allows 2.5x budget.
+    const maxAllowedJump = budget * 2.0
     for (const deg of [90, 120]) {
       const rad = deg * Math.PI / 180
       const engine = sandbox.CatStageEngine.create({
@@ -438,6 +488,7 @@ test('yuanbao play-mode post-wake 1200px distant-pointer chase (20s) has 0 run f
         let t = 0
         let sawRest = false
         let sawWake = false
+        let prevPacer = ''
         let runFrames = 0
         let maxJump = 0
         let prevX = null
@@ -454,13 +505,18 @@ test('yuanbao play-mode post-wake 1200px distant-pointer chase (20s) has 0 run f
             engine.input(tx, ty, 'yuanbao', 0.78)
           }
           const st = engine.stepTestFrame(dtMs)
-          if (st.playPacerState.state === 'resting') sawRest = true
-          if (sawRest && st.playPacerState.state === 'waking') sawWake = true
+          const curPacer = st.playPacerState.state
+          if (curPacer === 'resting') sawRest = true
+          if (sawRest && curPacer === 'waking') sawWake = true
           if (st.poseState === 'run') runFrames += 1
           if (prevX !== null) {
             const jump = Math.hypot(st.catX - prevX, st.catY - prevY)
+            if (prevPacer === 'waking' && curPacer === 'chasing') {
+              assert.ok(jump <= 1e-6, `dt=${dtMs} deg=${deg} wake->chasing transition jumped ${jump.toFixed(4)}px`)
+            }
             if (jump > maxJump) maxJump = jump
           }
+          prevPacer = curPacer
           prevX = st.catX
           prevY = st.catY
         }
@@ -577,7 +633,7 @@ test('yuanbao play-mode 60s 120Hz 180-degree rapid reversals have 0 run frames (
   }
 })
 
-test('switching away from yuanbao or play mode restores TUNE.runOn = 185 across desktop.js & in-window-stage.js, and other 8 coats still run', async () => {
+test('switching away from yuanbao or play mode restores TUNE.runOn = 185 across desktop.js & in-window-stage.js, and other 9 coats still run', async () => {
   // 1. CatStageEngine (desktop.js)
   {
     const sandbox = loadStageSandbox({ innerWidth: 1280, innerHeight: 800 })
@@ -615,7 +671,7 @@ test('switching away from yuanbao or play mode restores TUNE.runOn = 185 across 
         engine.setConfig({ mode: 'play', coat: runner, scale: 0.78 })
         let ran = false
         for (let i = 0; i < 40; i += 1) {
-          engine.input(i % 2 === 0 ? 120 : 1180, 400, runner, 0.78)
+          engine.input(Math.floor(i / 10) % 2 === 0 ? 120 : 1180, 400, runner, 0.78)
           if (engine.stepTestFrame(50).poseState === 'run') ran = true
         }
         assert.equal(ran, true, `${runner} must still enter run pose in play mode`)
@@ -685,11 +741,28 @@ test('switching away from yuanbao or play mode restores TUNE.runOn = 185 across 
   }
 })
 
-test('Windows/native/main.cpp static invariants: playWalkOnly never enters black_run, clamps chase dt<=0.05, re-anchors post-wake, implements S2 quiet lieDown/sleep, and preserves --restore/preferences/soundBubble/--self-test-yuanbao', () => {
+test('Windows/native/main.cpp static invariants: unified 0-100 stamina pool, 1.15Hz bellyPant, clamped non-cat lieDown, S2 quiet sleep, and preserved --restore/preferences/soundBubble/--self-test-yuanbao', () => {
   const cppSrc = fs.readFileSync(path.join(PACKAGE_ROOT, 'Windows', 'native', 'main.cpp'), 'utf8')
-  const marker = 'if (beh.playWalkOnly) {'
+  assert.match(cppSrc, /constexpr double kStaminaMax = 100\.0;/)
+  assert.match(cppSrc, /constexpr double kStaminaRunDrain = 12\.0;/)
+  assert.match(cppSrc, /constexpr double kStaminaWalkDrain = 2\.8;/)
+  assert.match(cppSrc, /constexpr double kStaminaActionDrain = 3\.5;/)
+  assert.match(cppSrc, /constexpr double kStaminaIdleRecover = 16\.0;/)
+  assert.match(cppSrc, /constexpr double kStaminaSleepRecover = 22\.0;/)
+  assert.match(cppSrc, /constexpr double kStaminaRestRecover = 22\.0;/)
+  assert.match(cppSrc, /constexpr double kBellyPantHz = 1\.15;/)
+  assert.match(cppSrc, /enum class RoamState\s*\{[\s\S]*?Exhausted,\s*ExhaustedWake\s*\};/)
+  assert.match(cppSrc, /bool hasBellyPant\(\) const/)
+  assert.match(cppSrc, /kDefaultBehavior\{[\s\S]*?false,\s*0\.0,\s*1\.0,\s*1\.2/)
+  assert.match(cppSrc, /kYuanbaoBehavior\{[\s\S]*?true,\s*95\.0,\s*4\.5,\s*0\.85/)
+  assert.match(cppSrc, /kWubaiBehavior\{[\s\S]*?0\.35,[\s\S]*?36\.0,[\s\S]*?false,\s*240\.0,\s*2\.6,\s*1\.0/)
+  assert.match(cppSrc, /constexpr int kCoatWubai = 9;/)
+  assert.match(cppSrc, /static_assert\(kCoatCount == 10,/)
+  assert.match(cppSrc, /static_assert\(kBellyPantClips\[kCoatYuanbao\]\.count == 12 && kBellyPantClips\[kCoatWubai\]\.count == 12\);/)
+
+  const marker = 'PlayStepResult stepPlayState(POINT p, double t, double dt, double s) {'
   const start = cppSrc.indexOf(marker)
-  assert.ok(start >= 0, 'missing if (beh.playWalkOnly) block in main.cpp')
+  assert.ok(start >= 0, 'missing stepPlayState in main.cpp')
   let depth = 0
   let end = -1
   for (let i = cppSrc.indexOf('{', start); i < cppSrc.length; i += 1) {
@@ -699,23 +772,45 @@ test('Windows/native/main.cpp static invariants: playWalkOnly never enters black
       if (depth === 0) { end = i + 1; break }
     }
   }
-  assert.ok(end > start, 'unterminated if (beh.playWalkOnly) block')
-  const walkOnlyBlock = cppSrc.slice(start, end)
+  assert.ok(end > start, 'unterminated stepPlayState block')
+  const playBlock = cppSrc.slice(start, end)
+  const spinIdx = playBlock.indexOf('black_spinFall')
+  const capIdx = playBlock.indexOf('if (beh.playMaxChaseSpeed > 0.0)')
+  assert.ok(spinIdx >= 0 && capIdx > spinIdx, 'raw-cursor black_spinFall detection must run before playMaxChaseSpeed cap for all 10 coats')
+  assert.match(playBlock, /stepStamina\(rawDt \* 0\.35, kStaminaActionDrain, true, true\)/, 'spinFall must pass preventExhaust=true')
+  assert.match(playBlock, /orbitAngle/, 'main.cpp must detect circular orbit dizzy spin')
 
-  assert.equal(/clip\s*=\s*[^;]*black_run/.test(walkOnlyBlock), false, 'playWalkOnly must never assign black_run')
-  assert.match(walkOnlyBlock, /std::clamp\s*\(\s*dt\s*,\s*0\.001\s*,\s*0\.05\s*\)/, 'playWalkOnly must clamp chase dt <= 0.05')
-  assert.match(walkOnlyBlock, /playResting\s*=\s*false;[\s\S]*?playWaking\s*=\s*true;[\s\S]*?hz\s*=\s*60\.0;/, 'playResting -> playWaking must exit 10Hz to hz=60.0')
-  assert.match(walkOnlyBlock, /playWakeRemaining\s*<=\s*0\.0[\s\S]*?playGuideAnchored\s*=\s*true;[\s\S]*?lastMove\s*=\s*t;/, 'playWaking exit must re-anchor guide and refresh lastMove')
-  assert.match(walkOnlyBlock, /quiet\s*>=\s*4\.4[\s\S]*?black_sleep[\s\S]*?hz\s*=\s*10\.0;/, 'S2 missing quiet >= 4.4 sleep 10Hz branch')
-  assert.match(walkOnlyBlock, /quiet\s*>=\s*2\.3[\s\S]*?black_lieDown[\s\S]*?hz\s*=\s*20\.0;/, 'S2 missing quiet >= 2.3 lieDown 20Hz branch')
-  assert.match(walkOnlyBlock, /quiet\s*>=\s*1\.1[\s\S]*?black_sit[\s\S]*?hz\s*=\s*12\.0;/, 'S2 missing quiet >= 1.1 sit 12Hz branch')
-  assert.equal(/moved\s*>\s*0\.25\s*\*\s*s\)\s*lastMove\s*=\s*t/.test(walkOnlyBlock), false, 'playWalkOnly must not overwrite lastMove from cat settle movement')
-  assert.match(walkOnlyBlock, /playSettling/, 'playWalkOnly must track quiet settling via playSettling')
-  assert.match(walkOnlyBlock, /playQuietSec/, 'playWalkOnly must track quiet idle duration via playQuietSec')
+  assert.match(playBlock, /const bool running = !beh\.playWalkOnly && speed > 185\.0;/)
+  assert.match(playBlock, /clip = running \? black_run : black_walk;/)
+  assert.match(playBlock, /std::clamp\s*\(\s*dt\s*,\s*0\.001\s*,\s*0\.05\s*\)/)
+  assert.match(playBlock, /playResting\s*=\s*false;[\s\S]*?playWaking\s*=\s*true;[\s\S]*?hz\s*=\s*60\.0;/)
+  assert.match(playBlock, /playWakeRemaining\s*<=\s*0\.0[\s\S]*?playGuideAnchored\s*=\s*true;[\s\S]*?lastMove\s*=\s*t;/)
+  assert.match(playBlock, /clip = kBellyPantClips\[coatIndex\];[\s\S]*?kBellyPantHz/)
+  assert.match(playBlock, /std::clamp\(playRestElapsed \/ 2\.1, 0\.0, 0\.90\)/)
+  assert.match(playBlock, /quiet\s*>=\s*4\.4[\s\S]*?black_sleep[\s\S]*?hz\s*=\s*10\.0;/)
+  assert.match(playBlock, /quiet\s*>=\s*2\.3[\s\S]*?black_lieDown[\s\S]*?hz\s*=\s*20\.0;/)
+  assert.match(playBlock, /quiet\s*>=\s*1\.1[\s\S]*?black_sit[\s\S]*?hz\s*=\s*12\.0;/)
+  assert.match(playBlock, /playSettling/)
+  assert.match(playBlock, /playQuietSec/)
   assert.equal(/quietPet\.lastMove\s*=/.test(cppSrc), false, 'runYuanbaoSelfTest must not manually overwrite quietPet.lastMove')
 
-  assert.match(cppSrc, /hasArg\s*\(\s*argc\s*,\s*argv\s*,\s*L"--restore"\s*\)/, 'must preserve --restore flag')
-  assert.match(cppSrc, /soundBubble/, 'must preserve soundBubble support')
-  assert.match(cppSrc, /preferences\.txt/, 'must preserve preferences.txt compatibility')
-  assert.match(cppSrc, /L"--self-test-yuanbao"/, 'must expose --self-test-yuanbao CLI flag')
+  // Verify if (playResting) { ... } never cuts to black_sleep
+  const restStart = playBlock.indexOf('if (playResting) {')
+  assert.ok(restStart >= 0, 'missing if (playResting) block')
+  let rDepth = 0
+  let restEnd = -1
+  for (let i = playBlock.indexOf('{', restStart); i < playBlock.length; i += 1) {
+    if (playBlock[i] === '{') rDepth += 1
+    else if (playBlock[i] === '}') {
+      rDepth -= 1
+      if (rDepth === 0) { restEnd = i + 1; break }
+    }
+  }
+  const restBlock = playBlock.slice(restStart, restEnd)
+  assert.equal(restBlock.includes('black_sleep'), false, 'playResting must never cut to black_sleep')
+
+  assert.match(cppSrc, /hasArg\s*\(\s*argc\s*,\s*argv\s*,\s*L"--restore"\s*\)/)
+  assert.match(cppSrc, /soundBubble/)
+  assert.match(cppSrc, /preferences\.txt/)
+  assert.match(cppSrc, /L"--self-test-yuanbao"/)
 })

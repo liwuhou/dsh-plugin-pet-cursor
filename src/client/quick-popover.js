@@ -1,7 +1,7 @@
 (function (G) {
   'use strict'
 
-  var COAT_OPTIONS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao']
+  var COAT_OPTIONS = ['black', 'orange', 'dog', 'pug', 'dachshund', 'hamster', 'rabbit', 'cola', 'yuanbao', 'wubai']
   var MODE_OPTIONS = ['work', 'play', 'paused']
   var SCALE_OPTIONS = [0.55, 0.78, 1.16]
   var SCOPE_OPTIONS = ['screen', 'window']
@@ -64,7 +64,7 @@
         h(
           'div',
           {
-            className: 'dsh-pet-cursor-group' + (props.grid ? (props.options.length > 8 ? ' is-grid is-grid-3' : ' is-grid') : ''),
+            className: 'dsh-pet-cursor-group' + (props.grid ? ' is-grid' : ''),
             role: 'group',
             'aria-label': props.label,
           },

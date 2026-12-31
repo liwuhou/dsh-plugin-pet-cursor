@@ -19,6 +19,7 @@ const COAT_LABELS = Object.freeze({
   orange: '橘猫',
   cola: '美短·可乐',
   yuanbao: '英短·元宝',
+  wubai: '银渐层·五百',
   dog: '棕小狗',
   pug: '巴哥犬',
   dachshund: '腊肠犬',

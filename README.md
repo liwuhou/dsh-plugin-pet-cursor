@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor 图标：黑猫伸爪推着金色毛线球"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">桌面萌宠 · DeepSeek Harness &amp; Orca 双宿主单宠伴侣插件（营业 &amp; 玩耍 · 9 种萌宠 · 跨宿主 Agent 7 态聚合）</p>
+<p align="center">桌面萌宠 · DeepSeek Harness &amp; Orca 双宿主单宠伴侣插件（营业 &amp; 玩耍 · 10 种萌宠 · 跨宿主 Agent 7 态聚合）</p>
 <p align="center">
   <a href="./README.en.md">English</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">下载最新版</a> ·
@@ -32,11 +32,11 @@
 
 ### 安装插件
 
-1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.4.0.tgz`）。
+1. 前往 [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest) 下载 `dsh-plugin-pet-cursor-<version>.tgz`（当前版本 `dsh-plugin-pet-cursor-1.5.0.tgz`）。
 2. 在 DeepSeek Harness Desktop 中通过本地插件安装 / 插件市场导入该 `.tgz`，或使用 CLI 安装：
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.5.0.tgz
 ```
 
 3. Orca Desktop 可直接通过本仓库（含根级 `orca-plugin.json` 与 `Assets/orca-icon.png`）安装，并可与 DeepSeek Harness 同时开启。
@@ -57,7 +57,7 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
 | 配置项 | 键名 | 可选值与默认值 | 说明 |
 | --- | --- | --- | --- |
 | 模式 | `mode` | **`work`（默认）** / `play` / `paused` | 营业模式（默认）、玩耍模式、暂停（停止绘制与原生伴侣） |
-| 宠物角色 | `coat` | **`black`（默认）** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` | 9 种内置萌宠（3×3 九宫格），切换后同步骨骼与叫声气泡 |
+| 宠物角色 | `coat` | **`black`（默认）** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` / `wubai` | 10 种内置萌宠（2×5 网格），切换后同步骨骼与叫声气泡 |
 | 尺寸 | `scale` | `0.55`（小） / **`0.78`（中，默认）** / `1.16`（大） | 控制宠物与互动区域缩放 |
 | 活动范围 | `scope` | **`screen`（全屏原生，默认）** / `window`（仅客户端窗口内） | 当前平台不支持原生伴侣时自动禁用 `screen` 并回落到 `window` |
 | 低功耗模式 | `lowPower` | `false`（默认） / `true` | 降低动画刷新率（如 `thinking` 由 45 FPS 降至 30 FPS） |
@@ -79,7 +79,7 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
 | 远程桌面兼容 | 本身保留系统指针，无冲突 | macOS 自动识别 UU 远程 / 向日葵 / RustDesk 等并保留指针；也可手动开启「保留系统指针」 |
 | 安全与崩溃自愈 | 退出或暂停自动释放原生进程与指针 | Windows 受限嵌套 `KILL_ON_JOB_CLOSE` Job Object 下自动切换为点击穿透置顶分层红点浮层（不篡改系统指针）；异常退出时宿主自动降级回 `work` 并持久化，Windows 下额外触发 `--restore` 自愈 |
 
-### 9 种内置萌宠
+### 10 种内置萌宠
 
 | ID | 名称 | 叫声气泡 | 特色动画与性格 |
 | --- | --- | --- | --- |
@@ -91,7 +91,16 @@ dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
 | `hamster` | 金丝熊仓鼠 | `SQUEAK!` | 思考时鼓腮帮，圆润萌态 |
 | `rabbit` | 灰兔子 | `THUMP!` | 双脚蹦跳与跺脚拍爪 |
 | `cola` | 美短·可乐 | `MEOW!` | 修长银虎斑、浅豆绿眼、黑框砖粉鼻、经典蝴蝶漩涡斑 |
-| `yuanbao` | 英短·元宝 | `MEOW!` | 圆腮大肚丝绒蓝灰、金铜琥珀眼；专属懒猫双模引擎（营业模式 5% 小跑 + 高频随地躺倒/翻肚皮 + 16s 秒睡 150~260s；玩耍模式只走不跑 + 追走 5~9s 累瘫躺平休息 3.5~6s 后起身） |
+| `yuanbao` | 英短·元宝 | `MEOW!` | 圆腮大肚丝绒蓝灰、金铜琥珀眼；支持真猫微表情与专属懒猫双模引擎（营业模式 5% 小跑 + 高频随地躺倒/翻肚皮 + 16s 秒睡 150~260s；玩耍模式只走不跑；0～100 体力池 `4.5x` 消耗 / `0.85x` 恢复，慢走约 7.9s 或小跑约 1.9s 后触发柔和翻肚皮吐舌轻喘 `bellyPant` 休息回血，不再切入 `sleep`/`Zzz`） |
+| `wubai` | 银渐层·五百 | `MEOW!` | 银渐层英短（烟银背脊、奶白肚皮、粉嫩肉垫、青柠绿眼）；高频真猫微表情与专属活泼易喘双模节奏（营业模式 35% 小跑 + 36s 打盹；玩耍模式可奔跑追逐；0～100 体力池 `2.6x` 消耗 / `1.0x` 恢复，慢走约 13.7s 或狂奔约 3.2s 后触发柔和翻肚皮吐舌轻喘 `bellyPant` 休息回血） |
+
+### 真猫表情系统、柔和轻喘与真实体力机制（v1.5.0）
+
+- **真猫表情预设（`CatExpressions`）**：内置 `squint`、`grumpy`、`wide`、`happy`、`pant`、`blank` 6 种表情预设并叠加镜像耳姿偏移；眼睑随情绪自然倾斜闭合，无悬空眉毛；配套矢量 `steam`、`sweat`、`question` 情绪特效。
+- **运行时微表情调度（`ExpressionController`）**：营业模式联动 Agent 状态映射（`thinking` 眯眼、`tool_running` 瞪眼、`waiting_approval` 撇嘴嫌弃、`completed` 开心）；五百拥有更高频的自主微表情切换，且对 `sleep`、`lieDown`、`wake`、`spinFall`、`dangling`、`bellyPant` 等保护动作自动退让、零冲突。
+- **柔和翻肚皮轻喘（`bellyPant`）**：呼吸频率放缓至 `1.15 Hz`（约 `0.87s/次`，Windows 端同周期播放），肚皮与胸腹起伏、嘴型舌尖幅度收柔至约原幅度的 30%～35%，无汗滴、无白雾、无悬空眉，仅给 `yuanbao` 与 `wubai` 预烘焙专属 12 帧高色深图集，绝不误切进 `sleep`/`Zzz`。
+- **0～100 真实体力池（`StaminaPool`，双模式统一）**：奔跑大幅消耗（基准 `-12.0/s`）、走路与主动动作小幅消耗（`-2.8/s` / `-3.5/s`）、静止/坐立/睡眠/休息较快恢复（`+16.0/s` / `+22.0/s`）；倍率 `yuanbao`（`4.5x / 0.85x`）> `wubai`（`2.6x / 1.0x`）> 其余 8 宠（`1.0x / 1.2x`）；覆盖玩耍与营业自主漫游，体力回至 `92` 且满足最短休息 `2.5s` 后自然起身，Agent 忙态与拎起拖拽可随时抢占累瘫休息。
+- **原始鼠标眩晕与激光笔追视（全 10 宠玩耍模式）**：独立基于原始光标轨迹检测快速甩动与画圈（不被 `PlayPacer` 限速吞掉），元宝、五百与全部 10 宠均可触发 `spinFall` 眩晕且不被途中打断成 `bellyPant`；同时放大眼珠追视幅度（精细猫 `3.0 / 2.4`、标准 7 宠 `0.17 / 0.14`）并在玩耍模式实时叠加眼神 + 轻柔头部跟随紧盯真实激光红点（睡眠、趴卧、累瘫、眩晕、拎起时自动退让）。
 
 ### Agent 7 态联动映射（按优先级 P1 → P7）
 
@@ -125,7 +134,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # 校验包体积（< 8 MiB 压缩 / < 64 MiB 解压）、路径长度（< 100 B）、无软硬链接及禁用生命周期脚本
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.4.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.5.0.tgz
 
 # Orca 插件只读门禁校验（validate / check / test）
 orca plugin validate . --json
@@ -144,7 +153,7 @@ zsh build.sh
 # 仅重编插件所需的 Universal 原生伴侣二进制
 zsh build.sh --universal-only
 
-# 无界面自检（验证 9 种萌宠、双模式、元宝懒猫玩耍节奏、7 态联动且不干扰桌面 GUI）
+# 无界面自检（验证 10 种萌宠、双模式、元宝/五百双模节奏与累瘫动作、7 态联动且不干扰桌面 GUI）
 ./bin/darwin/catcursor --self-test --resources ./Resources
 ```
 
@@ -178,7 +187,7 @@ Windows\native\build.cmd
 
 本项目基于上游开源项目 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License）演进与扩展，完整保留原作者版权声明（见 [LICENSE](./LICENSE)）。在此基础上新增与完善了以下能力：
 
-- **9 种内置萌宠**：扩展骨骼与动画绑定并预烘焙全部 9 种角色的多方向帧图集（含金丝熊仓鼠鼓腮帮、灰兔子蹦跳跺脚、美短·可乐及带专属懒猫双模性格的英短·元宝）。
+- **10 种内置萌宠**：扩展骨骼与动画绑定并预烘焙全部 10 种角色的多方向帧图集（含金丝熊仓鼠鼓腮帮、灰兔子蹦跳跺脚、美短·可乐、带专属懒猫双模性格的英短·元宝，以及带真猫微表情与翻肚皮哈气累瘫动作 `bellyPant` 的银渐层·五百）。
 - **双模式与 Agent 7 态联动**：新增营业/玩耍双模式状态机及基于 Cordis 事件的多会话优先级追踪器。
 - **DSH 插件化封装**：提供 `cordis.patch.yml`、Host SSE/REST 接口、侧栏左下角快捷面板与主题自适应对比度样式。
 - **跨平台稳健性与兜底**：实现 Windows 嵌套 Job Object 感知与红点浮层降级、异常退出回落 `work` 模式与 `--restore` 自愈、macOS 可执行位自愈，以及非原生环境下的窗口内画布兜底。

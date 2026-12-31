@@ -13,6 +13,7 @@ export const COATS = Object.freeze([
   'rabbit',
   'cola',
   'yuanbao',
+  'wubai',
 ])
 
 export const MODES = Object.freeze(['work', 'play', 'paused'])

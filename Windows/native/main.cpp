@@ -30,9 +30,20 @@ constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kMsgStdioCmd = WM_APP + 2;
 constexpr UINT kMsgStdioEof = WM_APP + 3;
 
+constexpr double kStaminaMax = 100.0;
+constexpr double kStaminaRunDrain = 12.0;
+constexpr double kStaminaWalkDrain = 2.8;
+constexpr double kStaminaActionDrain = 3.5;
+constexpr double kStaminaIdleRecover = 16.0;
+constexpr double kStaminaSleepRecover = 22.0;
+constexpr double kStaminaRestRecover = 22.0;
+constexpr double kStaminaRecoverThreshold = 92.0;
+constexpr double kStaminaMinRestSec = 2.5;
+constexpr double kBellyPantHz = 1.15;
+
 enum class Mode { Work, Play, Paused };
 enum class AgentState { Idle, Thinking, Streaming, ToolRunning, WaitingApproval, Completed, Error };
-enum class RoamState { Inactive, Walk, Pause, Sleep, Wake };
+enum class RoamState { Inactive, Walk, Pause, Sleep, Wake, Exhausted, ExhaustedWake };
 enum class PauseAction { Look, Sit, Stretch, Roll, Lick, LieDown };
 
 struct CoatBehavior {
@@ -50,29 +61,37 @@ struct CoatBehavior {
     double sleepMaxSec;
     bool playWalkOnly;
     double playMaxChaseSpeed;
-    double playStaminaMinSec;
-    double playStaminaMaxSec;
-    double playRestMinSec;
-    double playRestMaxSec;
+    double staminaDrainScale;
+    double staminaRecoverScale;
 };
 
 constexpr int kCoatYuanbao = 8;
+constexpr int kCoatWubai = 9;
+static_assert(kBellyPantClips[kCoatYuanbao].count == 12 && kBellyPantClips[kCoatWubai].count == 12);
 
 constexpr CoatBehavior kDefaultBehavior{
     false, 0.25, 115.0, 265.0, 0.0, 6.0, 15.0, 5,
     {PauseAction::Look, PauseAction::Sit, PauseAction::Stretch, PauseAction::Roll, PauseAction::Lick, PauseAction::Sit},
     45.0, 90.0, 180.0,
-    false, 0.0, 0.0, 0.0, 0.0, 0.0
+    false, 0.0, 1.0, 1.2
 };
 
 constexpr CoatBehavior kYuanbaoBehavior{
     true, 0.05, 72.0, 215.0, 145.0, 14.0, 28.0, 6,
     {PauseAction::LieDown, PauseAction::LieDown, PauseAction::Roll, PauseAction::Roll, PauseAction::Sit, PauseAction::Look},
     16.0, 150.0, 260.0,
-    true, 95.0, 5.0, 9.0, 3.5, 6.0
+    true, 95.0, 4.5, 0.85
+};
+
+constexpr CoatBehavior kWubaiBehavior{
+    true, 0.35, 98.0, 245.0, 230.0, 8.0, 16.0, 5,
+    {PauseAction::Roll, PauseAction::Stretch, PauseAction::Look, PauseAction::Sit, PauseAction::LieDown},
+    36.0, 90.0, 160.0,
+    false, 240.0, 2.6, 1.0
 };
 
 inline const CoatBehavior& behaviorForCoat(int coatIndex) {
+    if (coatIndex == kCoatWubai) return kWubaiBehavior;
     return coatIndex == kCoatYuanbao ? kYuanbaoBehavior : kDefaultBehavior;
 }
 
@@ -91,8 +110,9 @@ constexpr PetSpec kPetCatalog[kCoatCount] = {
     {"rabbit",    L"灰兔子"},
     {"cola",      L"美短·可乐"},
     {"yuanbao",   L"英短·元宝"},
+    {"wubai",     L"银渐层·五百"},
 };
-static_assert(kCoatCount == 9, "Expected 9 pets in kCoatCount");
+static_assert(kCoatCount == 10, "Expected 10 pets in kCoatCount");
 
 double now() {
     using namespace std::chrono;
@@ -554,19 +574,46 @@ struct Pet {
     int roamLickStage = 0;
     int roamLookPhase = 0;
 
-    // Play-mode lazy cat stamina / rest pacer (active for kCoatYuanbao)
+    // Unified 0..100 stamina pool shared across play and on-duty work modes.
+    double stamina = kStaminaMax;
     bool playResting = false;
     bool playWaking = false;
-    double playStaminaSec = 0.0;
-    double playStaminaLimit = 0.0;
-    double playRestRemaining = 0.0;
     double playRestElapsed = 0.0;
+    double roamRestElapsed = 0.0;
     double playWakeRemaining = 0.0;
     double playGuideX = 0.0;
     double playGuideY = 0.0;
     bool playGuideAnchored = false;
     bool playSettling = false;
     double playQuietSec = 0.0;
+    double orbitAngle = 0.0;
+    double orbitStart = -10.0;
+    double orbitPath = 0.0;
+    double orbitCenterX = 0.0;
+    double orbitCenterY = 0.0;
+    double orbitPrevTheta = 0.0;
+    double orbitLastMove = -10.0;
+    bool orbitHasPrev = false;
+    int turnAxisYDir = 0;
+    int turnsY = 0;
+    double lastTurnY = -10.0;
+
+    bool hasBellyPant() const {
+        return coatIndex >= 0 && coatIndex < kCoatCount && kBellyPantClips[coatIndex].count > 0;
+    }
+
+    void stepStamina(double dt, double baseRate, bool isDrain, bool preventExhaust = false) {
+        const CoatBehavior& b = behavior();
+        const double rawDt = std::max(0.0, dt);
+        const double effDt = isDrain ? std::min(rawDt, 0.1) : rawDt;
+        const double scaled = isDrain ? (-baseRate * b.staminaDrainScale) : (baseRate * b.staminaRecoverScale);
+        const double floorVal = preventExhaust ? std::min(stamina, 5.0) : 0.0;
+        stamina = std::clamp(stamina + scaled * effDt, floorVal, kStaminaMax);
+    }
+
+    bool staminaReadyToWake(double elapsedSec) const {
+        return stamina >= kStaminaRecoverThreshold && elapsedSec >= kStaminaMinRestSec;
+    }
 
     double randUnit() {
         return std::uniform_real_distribution<double>(0.0, 1.0)(rng);
@@ -581,19 +628,31 @@ struct Pet {
     }
 
     void resetPlayPacer() {
-        const CoatBehavior& b = behavior();
+        stamina = kStaminaMax;
         playResting = false;
         playWaking = false;
-        playStaminaSec = 0.0;
-        playRestRemaining = 0.0;
         playRestElapsed = 0.0;
+        roamRestElapsed = 0.0;
         playWakeRemaining = 0.0;
         playGuideX = x;
         playGuideY = y;
         playGuideAnchored = false;
         playSettling = false;
         playQuietSec = 0.0;
-        playStaminaLimit = b.playWalkOnly ? drawRange(b.playStaminaMinSec, b.playStaminaMaxSec) : 0.0;
+        turns = 0;
+        direction = 0;
+        lastTurn = -10.0;
+        turnAxisYDir = 0;
+        turnsY = 0;
+        lastTurnY = -10.0;
+        orbitAngle = 0.0;
+        orbitStart = -10.0;
+        orbitPath = 0.0;
+        orbitCenterX = 0.0;
+        orbitCenterY = 0.0;
+        orbitPrevTheta = 0.0;
+        orbitLastMove = -10.0;
+        orbitHasPrev = false;
     }
 
     void setCoatIndex(int nextIdx) {
@@ -629,7 +688,7 @@ struct Pet {
     }
 
     int coatFrame(Clip base, double yaw, double progress) const {
-        return frame(base, yaw, progress) + coatIndex * coatStride;
+        return kCoatOffsets[coatIndex] + frame(base, yaw, progress);
     }
 
     bool updateMonitor(POINT p) {
@@ -681,6 +740,7 @@ struct Pet {
     void suspendRoam(bool resetTimers) {
         roamState = RoamState::Inactive;
         roamElapsed = 0.0;
+        roamRestElapsed = 0.0;
         if (resetTimers) {
             idleSeconds = 0.0;
             sleepSeconds = 0.0;
@@ -842,15 +902,61 @@ struct Pet {
 
     PlayStepResult stepPlayState(POINT p, double t, double dt, double s) {
         const CoatBehavior& beh = behavior();
-        if (beh.playWalkOnly) {
-            const double rawDt = std::clamp(dt, 0.001, 0.1);
-            const double moveDt = std::clamp(dt, 0.001, 0.05);
-            if (playStaminaLimit <= 0.0) resetPlayPacer();
-            if (drag && (playResting || playWaking)) {
+        const double rawDt = std::clamp(dt, 0.001, 0.1);
+        const double moveDt = std::clamp(dt, 0.001, 0.05);
+
+        if (drag && (playResting || playWaking)) {
+            playResting = false;
+            playWaking = false;
+            playWakeRemaining = 0.0;
+            playRestElapsed = 0.0;
+            stamina = std::max(stamina, 15.0);
+            playGuideX = x;
+            playGuideY = y;
+            playGuideAnchored = true;
+            playSettling = false;
+            playQuietSec = 0.0;
+            lastMove = t;
+        }
+
+        if (playResting) {
+            last = p;
+            playRestElapsed += rawDt;
+            stepStamina(rawDt, kStaminaRestRecover, false);
+            Clip clip = black_lieDown;
+            double progress = 0.0;
+            double hz = 15.0;
+            if (t - actionTime < duration) {
+                clip = action;
+                progress = (t - actionTime) / duration;
+                hz = 60.0;
+            } else if (hasBellyPant()) {
+                clip = kBellyPantClips[coatIndex];
+                progress = std::fmod(playRestElapsed * kBellyPantHz, 1.0);
+                hz = 15.0;
+            } else {
+                clip = black_lieDown;
+                progress = std::clamp(playRestElapsed / 2.1, 0.0, 0.90);
+                hz = playRestElapsed < 2.1 ? 20.0 : 12.0;
+            }
+            if (staminaReadyToWake(playRestElapsed)) {
                 playResting = false;
+                playWaking = true;
+                playWakeRemaining = 0.35;
+                hz = 60.0;
+            }
+            return PlayStepResult{clip, progress, hz};
+        }
+
+        if (playWaking) {
+            last = p;
+            playWakeRemaining -= rawDt;
+            stepStamina(rawDt, kStaminaIdleRecover, false);
+            Clip clip = black_wake;
+            double progress = std::clamp(1.0 - playWakeRemaining / 0.35, 0.0, 0.999);
+            if (playWakeRemaining <= 0.0) {
                 playWaking = false;
                 playWakeRemaining = 0.0;
-                playStaminaSec = 0.0;
                 playGuideX = x;
                 playGuideY = y;
                 playGuideAnchored = true;
@@ -858,6 +964,84 @@ struct Pet {
                 playQuietSec = 0.0;
                 lastMove = t;
             }
+            return PlayStepResult{clip, progress, 60.0};
+        }
+
+        Clip clip = black_idle;
+        double progress = std::fmod(t / 4.0, 1.0);
+        double hz = 60.0;
+
+        // Raw-cursor shake & circular orbit dizzy detection runs uniformly for ALL 10 coats
+        // (including yuanbao and wubai) before any PlayPacer speed-capped chasing.
+        const double rawDx = static_cast<double>(p.x - last.x);
+        const double rawDy = static_cast<double>(p.y - last.y);
+        bool isSpinFall = (t - actionTime < duration) && (action.first == black_spinFall.first);
+        if (!drag && !isSpinFall) {
+            bool triggeredDizzy = false;
+            if (std::abs(rawDx) > 6.0 * dpi) {
+                int sign = rawDx > 0 ? 1 : -1;
+                if (sign != direction) {
+                    turns = t - lastTurn < 0.22 ? turns + 1 : 1;
+                    direction = sign;
+                    lastTurn = t;
+                    if (turns >= 6 && t - actionTime > 2.0) triggeredDizzy = true;
+                }
+            }
+            if (!triggeredDizzy && std::abs(rawDy) > 6.0 * dpi) {
+                int signY = rawDy > 0 ? 1 : -1;
+                if (signY != turnAxisYDir) {
+                    turnsY = t - lastTurnY < 0.22 ? turnsY + 1 : 1;
+                    turnAxisYDir = signY;
+                    lastTurnY = t;
+                    if (turnsY >= 6 && t - actionTime > 2.0) triggeredDizzy = true;
+                }
+            }
+            if (!triggeredDizzy) {
+                const double stepDist = std::hypot(rawDx, rawDy);
+                if (stepDist >= 3.0 * dpi) {
+                    if (!orbitHasPrev || (t - orbitLastMove > 0.22) || (t - orbitStart > 1.25)) {
+                        orbitCenterX = static_cast<double>(p.x);
+                        orbitCenterY = static_cast<double>(p.y);
+                        orbitStart = t;
+                        orbitAngle = 0.0;
+                        orbitPath = 0.0;
+                        orbitHasPrev = false;
+                    }
+                    orbitLastMove = t;
+                    orbitPath += stepDist;
+                    orbitCenterX += (static_cast<double>(p.x) - orbitCenterX) * 0.14;
+                    orbitCenterY += (static_cast<double>(p.y) - orbitCenterY) * 0.14;
+                    const double rx = static_cast<double>(p.x) - orbitCenterX;
+                    const double ry = static_cast<double>(p.y) - orbitCenterY;
+                    if (std::hypot(rx, ry) >= 14.0 * dpi) {
+                        const double theta = std::atan2(ry, rx);
+                        if (orbitHasPrev) {
+                            orbitAngle += std::remainder(theta - orbitPrevTheta, kTau);
+                        }
+                        orbitPrevTheta = theta;
+                        orbitHasPrev = true;
+                        if (std::abs(orbitAngle) >= 1.8 * kTau && orbitPath >= 420.0 * dpi && t - actionTime > 2.0) {
+                            triggeredDizzy = true;
+                        }
+                    }
+                }
+            }
+            if (triggeredDizzy) {
+                play(black_spinFall, 2.2, t);
+                turns = turnsY = 0;
+                orbitAngle = 0.0;
+                orbitPath = 0.0;
+                orbitHasPrev = false;
+                isSpinFall = true;
+            }
+        }
+        if (isSpinFall) {
+            last = p;
+            stepStamina(rawDt * 0.35, kStaminaActionDrain, true, true);
+            return PlayStepResult{black_spinFall, std::clamp((t - actionTime) / duration, 0.0, 0.999), 60.0};
+        }
+
+        if (beh.playMaxChaseSpeed > 0.0) {
             double dx = static_cast<double>(p.x - last.x);
             double dy = static_cast<double>(p.y - last.y);
             last = p;
@@ -866,209 +1050,169 @@ struct Pet {
                 playSettling = false;
                 playQuietSec = 0.0;
             }
-
-            Clip clip = black_idle;
-            double progress = std::fmod(t / 4.0, 1.0);
-            double hz = 60.0;
-            if (playResting) {
-                playRestRemaining -= rawDt;
-                playRestElapsed += rawDt;
-                if (t - actionTime < duration) {
-                    clip = action;
-                    progress = (t - actionTime) / duration;
-                    hz = 60.0;
-                } else if (playRestElapsed < 1.6) {
-                    clip = black_lieDown;
-                    progress = playRestElapsed / 1.6;
-                    hz = 20.0;
-                } else {
-                    clip = black_sleep;
-                    progress = std::fmod((playRestElapsed - 1.6) / 3.6, 1.0);
-                    hz = 10.0;
-                }
-                if (playRestRemaining <= 0.0) {
-                    playResting = false;
-                    playWaking = true;
-                    playWakeRemaining = 0.32;
-                    playStaminaSec = 0.0;
-                    playStaminaLimit = drawRange(beh.playStaminaMinSec, beh.playStaminaMaxSec);
-                    hz = 60.0;
-                }
-            } else if (playWaking) {
-                playWakeRemaining -= rawDt;
-                clip = black_wake;
-                progress = std::clamp(1.0 - playWakeRemaining / 0.32, 0.0, 0.999);
-                hz = 60.0;
-                if (playWakeRemaining <= 0.0) {
-                    playWaking = false;
-                    playWakeRemaining = 0.0;
-                    playGuideX = x;
-                    playGuideY = y;
-                    playGuideAnchored = true;
-                    playSettling = false;
-                    playQuietSec = 0.0;
-                    lastMove = t;
-                }
-            } else {
-                if (!playGuideAnchored) {
-                    playGuideX = x;
-                    playGuideY = y;
-                    playGuideAnchored = true;
-                }
-                double gap = (drag ? 48.0 : 36.0) * s;
-                double restTx = std::clamp(p.x - gap * std::sin(-kPi / 4.0), area.left + 32.0 * s, area.right - 32.0 * s);
-                double restTy = std::clamp(p.y - gap * 0.42 * std::cos(-kPi / 4.0), area.top + 80.0 * s, area.bottom - 12.0 * s);
-                double distToRest = std::hypot(restTx - playGuideX, restTy - playGuideY);
-                double pointerQuiet = std::max(0.0, t - lastMove);
-                if (drag) {
-                    playSettling = false;
-                    playQuietSec = 0.0;
-                } else if (pointerQuiet > 0.35 && (playSettling || distToRest <= 2.2 * gap)) {
-                    playSettling = true;
-                }
-                double ax = p.x - playGuideX, ay = p.y - playGuideY;
-                double dist = std::hypot(ax, ay);
-                double desired = angle;
-                if (playSettling) {
-                    desired = -kPi / 4.0;
-                } else if (dist > 6.0 * s) {
-                    desired = std::atan2(ax, ay / 0.55);
-                }
-                angle = std::remainder(angle + std::clamp(std::remainder(desired - angle, kTau), -10.0 * moveDt, 10.0 * moveDt), kTau);
-                double tx = p.x - gap * std::sin(angle);
-                double ty = p.y - gap * 0.42 * std::cos(angle);
-                tx = std::clamp(tx, area.left + 32.0 * s, area.right - 32.0 * s);
-                ty = std::clamp(ty, area.top + 80.0 * s, area.bottom - 12.0 * s);
-                double dtx = tx - playGuideX, dty = ty - playGuideY;
-                double distToTarget = std::hypot(dtx, dty);
-                double maxStep = beh.playMaxChaseSpeed * s * moveDt;
-                double moved = 0.0;
-                if (distToTarget > 0.5 * s) {
-                    moved = std::min(distToTarget, maxStep);
-                    x += (dtx / distToTarget) * moved;
-                    y += (dty / distToTarget) * moved;
-                } else if (distToTarget > 1e-6) {
-                    double settle = std::min(distToTarget, maxStep);
-                    x += (dtx / distToTarget) * settle;
-                    y += (dty / distToTarget) * settle;
-                }
+            if (!playGuideAnchored) {
                 playGuideX = x;
                 playGuideY = y;
-                double speed = (moveDt > 0.0 ? moved / moveDt : 0.0) / s;
-                bool angleSettled = std::abs(std::remainder(angle - (-kPi / 4.0), kTau)) <= 0.05;
-                if (drag || t - actionTime < duration || moved > 0.25 * s) {
-                    playQuietSec = 0.0;
-                } else if (playSettling && distToTarget <= 0.5 * s && angleSettled) {
-                    playQuietSec += rawDt;
-                }
-                double quiet = playQuietSec;
-                if (drag) {
-                    clip = black_stretch;
-                    progress = std::fmod(t / 2.8, 1.0);
-                } else if (t - actionTime < duration) {
-                    clip = action;
-                    progress = (t - actionTime) / duration;
-                } else if (speed > 2.5) {
-                    clip = black_walk; // Walk-only: never enter run gait.
-                    phase = std::fmod(phase + moveDt * 1.39, 1.0);
-                    progress = phase;
-                } else if (quiet >= 4.4) {
-                    clip = black_sleep;
-                    progress = std::fmod((quiet - 4.4) / 3.6, 1.0);
-                    hz = 10.0;
-                } else if (quiet >= 2.3) {
-                    clip = black_lieDown;
-                    progress = std::clamp((quiet - 2.3) / 2.1, 0.0, 0.999);
-                    hz = 20.0;
-                } else if (quiet >= 1.1) {
-                    clip = black_sit;
-                    progress = std::fmod((quiet - 1.1) / 4.0, 1.0);
-                    hz = 12.0;
-                } else if (quiet > 0.85) {
-                    hz = 15.0;
-                }
-                if (!drag && moved > 0.25 * s) {
-                    playStaminaSec += moveDt;
-                    if (playStaminaSec >= playStaminaLimit) {
-                        playResting = true;
-                        playRestElapsed = 0.0;
-                        playSettling = false;
-                        playQuietSec = 0.0;
-                        playRestRemaining = drawRange(beh.playRestMinSec, beh.playRestMaxSec);
-                    }
-                }
+                playGuideAnchored = true;
             }
-            return PlayStepResult{clip, progress, hz};
+            double gap = (drag ? 48.0 : 36.0) * s;
+            double restTx = std::clamp(p.x - gap * std::sin(-kPi / 4.0), area.left + 32.0 * s, area.right - 32.0 * s);
+            double restTy = std::clamp(p.y - gap * 0.42 * std::cos(-kPi / 4.0), area.top + 80.0 * s, area.bottom - 12.0 * s);
+            double distToRest = std::hypot(restTx - playGuideX, restTy - playGuideY);
+            double pointerQuiet = std::max(0.0, t - lastMove);
+            if (drag) {
+                playSettling = false;
+                playQuietSec = 0.0;
+            } else if (pointerQuiet > 0.35 && (playSettling || distToRest <= 2.2 * gap)) {
+                playSettling = true;
+            }
+            double ax = p.x - playGuideX, ay = p.y - playGuideY;
+            double dist = std::hypot(ax, ay);
+            double desired = angle;
+            if (playSettling) {
+                desired = -kPi / 4.0;
+            } else if (dist > 6.0 * s) {
+                desired = std::atan2(ax, ay / 0.55);
+            }
+            angle = std::remainder(angle + std::clamp(std::remainder(desired - angle, kTau), -10.0 * moveDt, 10.0 * moveDt), kTau);
+            double tx = p.x - gap * std::sin(angle);
+            double ty = p.y - gap * 0.42 * std::cos(angle);
+            tx = std::clamp(tx, area.left + 32.0 * s, area.right - 32.0 * s);
+            ty = std::clamp(ty, area.top + 80.0 * s, area.bottom - 12.0 * s);
+            double dtx = tx - playGuideX, dty = ty - playGuideY;
+            double distToTarget = std::hypot(dtx, dty);
+            double maxStep = beh.playMaxChaseSpeed * s * moveDt;
+            double moved = 0.0;
+            if (distToTarget > 0.5 * s) {
+                moved = std::min(distToTarget, maxStep);
+                x += (dtx / distToTarget) * moved;
+                y += (dty / distToTarget) * moved;
+            } else if (distToTarget > 1e-6) {
+                double settle = std::min(distToTarget, maxStep);
+                x += (dtx / distToTarget) * settle;
+                y += (dty / distToTarget) * settle;
+            }
+            playGuideX = x;
+            playGuideY = y;
+            double speed = (moveDt > 0.0 ? moved / moveDt : 0.0) / s;
+            bool angleSettled = std::abs(std::remainder(angle - (-kPi / 4.0), kTau)) <= 0.05;
+            if (drag || t - actionTime < duration || moved > 0.25 * s) {
+                playQuietSec = 0.0;
+            } else if (playSettling && distToTarget <= 0.5 * s && angleSettled) {
+                playQuietSec += rawDt;
+            }
+            double quiet = playQuietSec;
+            if (drag) {
+                clip = black_stretch;
+                progress = std::fmod(t / 2.8, 1.0);
+            } else if (t - actionTime < duration) {
+                clip = action;
+                progress = (t - actionTime) / duration;
+            } else if (speed > 2.5) {
+                const bool running = !beh.playWalkOnly && speed > 185.0;
+                clip = running ? black_run : black_walk;
+                phase = std::fmod(phase + moveDt * (running ? 2.6 : 1.39), 1.0);
+                progress = phase;
+            } else if (quiet >= 4.4) {
+                clip = black_sleep;
+                progress = std::fmod((quiet - 4.4) / 3.6, 1.0);
+                hz = 10.0;
+            } else if (quiet >= 2.3) {
+                clip = black_lieDown;
+                progress = std::clamp((quiet - 2.3) / 2.1, 0.0, 0.999);
+                hz = 20.0;
+            } else if (quiet >= 1.1) {
+                clip = black_sit;
+                progress = std::fmod((quiet - 1.1) / 4.0, 1.0);
+                hz = 12.0;
+            } else if (quiet > 0.85) {
+                hz = 15.0;
+            }
+        } else {
+            double dx = static_cast<double>(p.x - last.x);
+            double dy = static_cast<double>(p.y - last.y);
+            if (dx != 0.0 || dy != 0.0) {
+                if (t - lastMove > 4.4) wake = t;
+                lastMove = t;
+            }
+            last = p;
+            double quiet = t - lastMove;
+            double ax = p.x - x, ay = p.y - y;
+            double dist = std::hypot(ax, ay);
+            double desired = angle;
+            if (dist > 6.0 * s) desired = std::atan2(ax, ay / 0.55);
+            if (quiet > 0.35 && !drag) desired = -kPi / 4.0;
+            angle = std::remainder(angle + std::clamp(std::remainder(desired - angle, kTau), -14.0 * dt, 14.0 * dt), kTau);
+            double gap = (drag ? 48.0 : 36.0) * s;
+            double tx = p.x - gap * std::sin(angle);
+            double ty = p.y - gap * 0.42 * std::cos(angle);
+            tx = std::clamp(tx, area.left + 32.0 * s, area.right - 32.0 * s);
+            ty = std::clamp(ty, area.top + 80.0 * s, area.bottom - 12.0 * s);
+            double speed = std::hypot(tx - x, ty - y) / s;
+            double follow = 1.0 - std::exp(-dt * (drag ? 28.0 : 15.0));
+            x += (tx - x) * follow;
+            y += (ty - y) * follow;
+            if (speed < 0.3) { x = tx; y = ty; }
+
+            if (drag) {
+                clip = black_stretch;
+                progress = std::fmod(t / 2.8, 1.0);
+            } else if (t - actionTime < duration) {
+                clip = action;
+                progress = (t - actionTime) / duration;
+            } else if (t - wake < 0.32 && speed < 45.0) {
+                clip = black_wake;
+                progress = (t - wake) / 0.32;
+            } else if (quiet >= 4.4) {
+                clip = black_sleep;
+                progress = std::fmod((quiet - 4.4) / 3.6, 1.0);
+                hz = 10.0;
+            } else if (quiet >= 2.3) {
+                clip = black_lieDown;
+                progress = (quiet - 2.3) / 2.1;
+                hz = 20.0;
+            } else if (quiet >= 1.1) {
+                clip = black_sit;
+                progress = (quiet - 1.1) / 4.0;
+                hz = 12.0;
+            } else if (speed > 2.5) {
+                clip = speed > 20.0 ? black_run : black_walk;
+                phase = std::fmod(phase + dt * (speed > 20.0 ? 2.27 : 1.39), 1.0);
+                progress = phase;
+            } else if (quiet > 0.85) {
+                hz = 15.0;
+            }
         }
 
-        double dx = static_cast<double>(p.x - last.x);
-        double dy = static_cast<double>(p.y - last.y);
-        if (dx != 0.0 || dy != 0.0) {
-            if (t - lastMove > 4.4) wake = t;
-            lastMove = t;
-            if (!drag && std::abs(dx) > 6.0 * dpi) {
-                int sign = dx > 0 ? 1 : -1;
-                if (sign != direction) {
-                    turns = t - lastTurn < 0.19 ? turns + 1 : 1;
-                    direction = sign;
-                    lastTurn = t;
-                    if (turns >= 6 && t - actionTime > 2.0) {
-                        play(black_spinFall, 2.2, t);
-                        turns = 0;
-                    }
-                }
+        const bool isAction = drag || (t - actionTime < duration);
+        if (clip.first == black_run.first) {
+            stepStamina(rawDt, kStaminaRunDrain, true);
+        } else if (clip.first == black_walk.first) {
+            stepStamina(rawDt, kStaminaWalkDrain, true);
+        } else if (isAction) {
+            stepStamina(rawDt, kStaminaActionDrain, true);
+        } else if (clip.first == black_lieDown.first || clip.first == black_sleep.first) {
+            stepStamina(rawDt, kStaminaSleepRecover, false);
+        } else {
+            stepStamina(rawDt, kStaminaIdleRecover, false);
+        }
+
+        if (!drag && stamina <= 0.0) {
+            playResting = true;
+            playRestElapsed = 0.0;
+            playSettling = false;
+            playQuietSec = 0.0;
+            if (hasBellyPant()) {
+                clip = kBellyPantClips[coatIndex];
+                progress = 0.0;
+                hz = 15.0;
+            } else {
+                clip = black_lieDown;
+                progress = 0.0;
+                hz = 20.0;
             }
         }
-        last = p;
-        double quiet = t - lastMove;
-        double ax = p.x - x, ay = p.y - y;
-        double dist = std::hypot(ax, ay);
-        double desired = angle;
-        if (dist > 6.0 * s) desired = std::atan2(ax, ay / 0.55);
-        if (quiet > 0.35 && !drag) desired = -kPi / 4.0;
-        angle = std::remainder(angle + std::clamp(std::remainder(desired - angle, kTau), -14.0 * dt, 14.0 * dt), kTau);
-        double gap = (drag ? 48.0 : 36.0) * s;
-        double tx = p.x - gap * std::sin(angle);
-        double ty = p.y - gap * 0.42 * std::cos(angle);
-        tx = std::clamp(tx, area.left + 32.0 * s, area.right - 32.0 * s);
-        ty = std::clamp(ty, area.top + 80.0 * s, area.bottom - 12.0 * s);
-        double speed = std::hypot(tx - x, ty - y) / s;
-        double follow = 1.0 - std::exp(-dt * (drag ? 28.0 : 15.0));
-        x += (tx - x) * follow;
-        y += (ty - y) * follow;
-        if (speed < 0.3) { x = tx; y = ty; }
 
-        Clip clip = black_idle;
-        double progress = std::fmod(t / 4.0, 1.0);
-        double hz = 60.0;
-        if (drag) {
-            clip = black_stretch;
-            progress = std::fmod(t / 2.8, 1.0);
-        } else if (t - actionTime < duration) {
-            clip = action;
-            progress = (t - actionTime) / duration;
-        } else if (t - wake < 0.32 && speed < 45.0) {
-            clip = black_wake;
-            progress = (t - wake) / 0.32;
-        } else if (quiet >= 4.4) {
-            clip = black_sleep;
-            progress = std::fmod((quiet - 4.4) / 3.6, 1.0);
-            hz = 10.0;
-        } else if (quiet >= 2.3) {
-            clip = black_lieDown;
-            progress = (quiet - 2.3) / 2.1;
-            hz = 20.0;
-        } else if (quiet >= 1.1) {
-            clip = black_sit;
-            progress = (quiet - 1.1) / 4.0;
-            hz = 12.0;
-        } else if (speed > 2.5) {
-            clip = speed > 20.0 ? black_run : black_walk;
-            phase = std::fmod(phase + dt * (speed > 20.0 ? 2.27 : 1.39), 1.0);
-            progress = phase;
-        } else if (quiet > 0.85) {
-            hz = 15.0;
-        }
         return PlayStepResult{clip, progress, hz};
     }
 
@@ -1254,6 +1398,7 @@ struct Pet {
             hz = 60.0;
         } else if (effectiveState == AgentState::Thinking) {
             suspendRoam(true);
+            stepStamina(dt, kStaminaIdleRecover, false, true);
             workTimer = std::fmod(workTimer + dt / 3.2, 1.0);
             clip = black_loading;
             yaw = -kPi / 4.0;
@@ -1261,6 +1406,7 @@ struct Pet {
             hz = lowPower ? 30.0 : 45.0;
         } else if (effectiveState == AgentState::Streaming) {
             suspendRoam(true);
+            stepStamina(dt, kStaminaIdleRecover, false, true);
             workTimer = std::fmod(workTimer + dt / 4.0, 1.0);
             clip = black_sit;
             yaw = -kPi / 4.0;
@@ -1268,6 +1414,7 @@ struct Pet {
             hz = 20.0;
         } else if (effectiveState == AgentState::Completed) {
             suspendRoam(true);
+            stepStamina(dt, kStaminaActionDrain, true, true);
             double elapsed = 2.6 - transientRemaining;
             transientRemaining -= dt;
             clip = black_purr360;
@@ -1279,7 +1426,7 @@ struct Pet {
                 effectiveState = AgentState::Idle;
             }
         } else {
-            // P7 Idle: autonomous roam state machine
+            // P7 Idle: autonomous roam state machine with unified stamina pool
             const CoatBehavior& b = behavior();
             if (roamState == RoamState::Inactive) {
                 if (idleSeconds > b.sleepAfterSec) enterSleep();
@@ -1288,6 +1435,7 @@ struct Pet {
             if (roamState == RoamState::Walk) {
                 idleSeconds += dt;
                 roamElapsed += dt;
+                stepStamina(dt, roamRunning ? kStaminaRunDrain : kStaminaWalkDrain, true);
                 double dx = roamTargetX - x;
                 double dy = roamTargetY - y;
                 double dist = std::hypot(dx, dy);
@@ -1302,16 +1450,51 @@ struct Pet {
                 phase = std::fmod(phase + dt * (roamRunning ? 2.27 : 1.39), 1.0);
                 progress = phase;
                 hz = 60.0;
-                if (dist <= 6.0 * dpi || roamElapsed >= roamMaxWalkSec) {
+                if (stamina <= 0.0) {
+                    roamState = RoamState::Exhausted;
+                    roamElapsed = 0.0;
+                    roamRestElapsed = 0.0;
+                    if (hasBellyPant()) {
+                        clip = kBellyPantClips[coatIndex];
+                        progress = 0.0;
+                        hz = 15.0;
+                    } else {
+                        clip = black_lieDown;
+                        progress = 0.0;
+                        hz = 20.0;
+                    }
+                } else if (dist <= 6.0 * dpi || roamElapsed >= roamMaxWalkSec) {
                     if (idleSeconds > b.sleepAfterSec) enterSleep();
                     else enterPause();
                 }
             } else if (roamState == RoamState::Pause) {
                 idleSeconds += dt;
                 roamElapsed += dt;
-                bool activeAnim = (pauseAction == PauseAction::Roll && roamElapsed < 2.0) ||
-                                  (pauseAction == PauseAction::Stretch && roamElapsed < 2.6);
-                if (idleSeconds > b.sleepAfterSec && !activeAnim) {
+                const bool activeAnim = (pauseAction == PauseAction::Roll && roamElapsed < 2.0) ||
+                                        (pauseAction == PauseAction::Stretch && roamElapsed < 2.6);
+                const bool activeLick = pauseAction == PauseAction::Lick &&
+                                        (roamElapsed < 0.42 || (roamElapsed >= 2.4 && roamElapsed < 2.82));
+                if (activeAnim || activeLick) {
+                    stepStamina(dt, kStaminaActionDrain, true);
+                } else if (pauseAction == PauseAction::LieDown) {
+                    stepStamina(dt, kStaminaSleepRecover, false);
+                } else {
+                    stepStamina(dt, kStaminaIdleRecover, false);
+                }
+                if (stamina <= 0.0) {
+                    roamState = RoamState::Exhausted;
+                    roamElapsed = 0.0;
+                    roamRestElapsed = 0.0;
+                    if (hasBellyPant()) {
+                        clip = kBellyPantClips[coatIndex];
+                        progress = 0.0;
+                        hz = 15.0;
+                    } else {
+                        clip = black_lieDown;
+                        progress = 0.0;
+                        hz = 20.0;
+                    }
+                } else if (idleSeconds > b.sleepAfterSec && !activeAnim) {
                     enterSleep();
                 } else {
                     if (pauseAction == PauseAction::Look) {
@@ -1383,9 +1566,41 @@ struct Pet {
                         else pickWaypoint(s);
                     }
                 }
+            } else if (roamState == RoamState::Exhausted) {
+                roamElapsed += dt;
+                roamRestElapsed += dt;
+                stepStamina(dt, kStaminaRestRecover, false);
+                yaw = -kPi / 4.0;
+                if (hasBellyPant()) {
+                    clip = kBellyPantClips[coatIndex];
+                    progress = std::fmod(roamRestElapsed * kBellyPantHz, 1.0);
+                    hz = 15.0;
+                } else {
+                    clip = black_lieDown;
+                    progress = std::clamp(roamRestElapsed / 2.1, 0.0, 0.90);
+                    hz = roamRestElapsed < 2.1 ? 20.0 : 12.0;
+                }
+                if (staminaReadyToWake(roamRestElapsed)) {
+                    roamState = RoamState::ExhaustedWake;
+                    roamElapsed = 0.0;
+                    wakeSeconds = 0.0;
+                    hz = 60.0;
+                }
+            } else if (roamState == RoamState::ExhaustedWake) {
+                wakeSeconds += dt;
+                roamElapsed += dt;
+                stepStamina(dt, kStaminaIdleRecover, false);
+                clip = black_wake;
+                yaw = -kPi / 4.0;
+                progress = std::clamp(wakeSeconds / 0.35, 0.0, 0.999);
+                hz = 60.0;
+                if (wakeSeconds >= 0.35) {
+                    pickWaypoint(s);
+                }
             } else if (roamState == RoamState::Sleep) {
                 sleepSeconds += dt;
                 roamElapsed += dt;
+                stepStamina(dt, kStaminaSleepRecover, false);
                 yaw = -kPi / 4.0;
                 if (sleepSeconds < 2.1) {
                     clip = black_lieDown;
@@ -1400,6 +1615,7 @@ struct Pet {
             } else if (roamState == RoamState::Wake) {
                 wakeSeconds += dt;
                 roamElapsed += dt;
+                stepStamina(dt, kStaminaIdleRecover, false);
                 clip = black_wake;
                 yaw = -kPi / 4.0;
                 progress = std::clamp(wakeSeconds / 2.8, 0.0, 0.999);

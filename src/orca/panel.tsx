@@ -21,7 +21,7 @@ import {
 interface PetConfig {
   mode: 'work' | 'play' | 'paused'
   scope: 'screen' | 'window'
-  coat: 'black' | 'orange' | 'dog' | 'pug' | 'dachshund' | 'hamster' | 'rabbit' | 'cola' | 'yuanbao'
+  coat: 'black' | 'orange' | 'dog' | 'pug' | 'dachshund' | 'hamster' | 'rabbit' | 'cola' | 'yuanbao' | 'wubai'
   scale: 0.55 | 0.78 | 1.16
   lowPower: boolean
   keepPointer: boolean
@@ -84,6 +84,7 @@ const PET_OPTIONS: ReadonlyArray<{ id: PetConfig['coat']; label: string }> = [
   { id: 'orange', label: '橘猫' },
   { id: 'cola', label: '美短·可乐' },
   { id: 'yuanbao', label: '英短·元宝' },
+  { id: 'wubai', label: '银渐层·五百' },
   { id: 'dog', label: '棕小狗' },
   { id: 'pug', label: '巴哥犬' },
   { id: 'dachshund', label: '腊肠犬' },
@@ -286,8 +287,8 @@ export default function PetControlPanel() {
         </Stack>
       </Card>
 
-      <Card title="萌宠角色" description="9 种 3D 骨骼角色（跨宿主即时切换）">
-        <Grid columns={3} gap="xs">
+      <Card title="萌宠角色" description="10 种 3D 骨骼角色（跨宿主即时切换）">
+        <Grid columns={2} gap="xs">
           {PET_OPTIONS.map((pet) => (
             <Button
               key={pet.id}

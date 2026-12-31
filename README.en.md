@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="dsh-plugin-pet-cursor icon: a black cat pushing a golden yarn ball"></p>
 <h1 align="center">dsh-plugin-pet-cursor</h1>
-<p align="center">Desktop Pet Cursor for DeepSeek Harness &amp; Orca — Dual-Mode (On Duty &amp; Play), 9 Pets, Cross-Host Single-Pet 7-State Sync</p>
+<p align="center">Desktop Pet Cursor for DeepSeek Harness &amp; Orca — Dual-Mode (On Duty &amp; Play), 10 Pets, Cross-Host Single-Pet 7-State Sync</p>
 <p align="center">
   <a href="./README.md">中文</a> ·
   <a href="https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest">Latest Release</a> ·
@@ -32,11 +32,11 @@
 
 ### Install
 
-1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.4.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
+1. Download `dsh-plugin-pet-cursor-<version>.tgz` (currently `dsh-plugin-pet-cursor-1.5.0.tgz`) from [Releases](https://github.com/liwuhou/dsh-plugin-pet-cursor/releases/latest).
 2. Install it in DeepSeek Harness Desktop via local plugin import / marketplace, or through the CLI:
 
 ```sh
-dsh plugin add ./dsh-plugin-pet-cursor-1.4.0.tgz
+dsh plugin add ./dsh-plugin-pet-cursor-1.5.0.tgz
 ```
 
 3. For Orca Desktop, load/install this repository directly using the root `orca-plugin.json` and `Assets/orca-icon.png`. Both hosts can run side by side.
@@ -57,7 +57,7 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the Dee
 | Setting | Key | Values (Default in bold) | Description |
 | --- | --- | --- | --- |
 | Mode | `mode` | **`work`** / `play` / `paused` | On Duty companion, Play interactive mode, or Paused (stops rendering and companion process) |
-| Pet character | `coat` | **`black`** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` | Switches between 9 built-in pets (3×3 grid) and syncs rig + sound bubble |
+| Pet character | `coat` | **`black`** / `orange` / `dog` / `pug` / `dachshund` / `hamster` / `rabbit` / `cola` / `yuanbao` / `wubai` | Switches between 10 built-in pets (2×5 grid) and syncs rig + sound bubble |
 | Size | `scale` | `0.55` (Small) / **`0.78` (Medium)** / `1.16` (Large) | Adjusts pet sprite and hitbox scale |
 | Range | `scope` | **`screen`** / `window` | Native full-screen companion (disabled automatically when unsupported) or inside-window canvas |
 | Low power mode | `lowPower` | **`false`** / `true` | Reduces frame rate (for example, `thinking` drops from 45 FPS to 30 FPS) |
@@ -79,7 +79,7 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the Dee
 | Remote software | Native pointer always visible | Auto-detects UU Remote / Sunlogin / RustDesk on macOS; manual toggle also available |
 | Safety & recovery | Stops native companion cleanly on pause/exit | Switches to a click-through topmost red-dot overlay under restricted Windows `KILL_ON_JOB_CLOSE` Job Objects; unexpected Play crash downgrades to `work` and triggers `--restore` on Windows |
 
-### 9 Built-in Pets
+### 10 Built-in Pets
 
 | ID | Name | Bubble | Highlights |
 | --- | --- | --- | --- |
@@ -91,7 +91,16 @@ A **Pet** button (`sidebar.footer.action`) appears at the bottom-left of the Dee
 | `hamster` | Syrian hamster | `SQUEAK!` | Puffs cheeks while thinking |
 | `rabbit` | Gray rabbit | `THUMP!` | Two-foot hop and foot-thump animations |
 | `cola` | Silver Tabby (Cola) | `MEOW!` | Slender silver tabby with classic bullseye blotches, sage-green eyes, and black-outlined brick nose |
-| `yuanbao` | British Blue (Yuanbao) | `MEOW!` | Plush chubby British Blue with amber eyes and lazy dual-mode behavior (On Duty: 5% run, frequent `lieDown`/`roll` pauses, 16s sleep after idle for 150-260s; Play: walk-only chase with 5-9s stamina followed by 3.5-6s lie-down rest and wake) |
+| `yuanbao` | British Blue (Yuanbao) | `MEOW!` | Plush chubby British Blue with amber eyes, true-cat micro-expressions, and lazy dual-mode behavior (On Duty: 5% run, frequent `lieDown`/`roll` pauses, 16s sleep after idle for 150-260s; Play: walk-only chase; 0–100 stamina pool at `4.5x` drain / `0.85x` recovery, exhausting after ~7.9s walk or ~1.9s run into gentle belly-up `bellyPant` rest instead of `sleep`/`Zzz`) |
+| `wubai` | Silver Shaded (Wubai) | `MEOW!` | Silver-shaded British Shorthair (smoky silver mantle, creamy belly, pink paw pads, lime-green eyes) with high-frequency micro-expressions and playful dual-mode pacing (On Duty: 35% run, 36s sleep delay; Play: can run during chase; 0–100 stamina pool at `2.6x` drain / `1.0x` recovery, exhausting after ~13.7s walk or ~3.2s run into gentle belly-up `bellyPant` rest) |
+
+### True-Cat Expression System, Gentle Panting & Stamina Pool (v1.5.0)
+
+- **6 Expression Presets (`CatExpressions`)**: Adds `squint`, `grumpy`, `wide`, `happy`, `pant`, and `blank` presets with mirrored ear-pose offsets; eyelids cant naturally with zero floating eyebrows, paired with vector `steam`, `sweat`, and `question` FX.
+- **Runtime Expression Scheduler (`ExpressionController`)**: Maps On Duty Agent states (`thinking` → `squint`, `tool_running` → `wide`, `waiting_approval` → `grumpy`, `completed` → `happy`), schedules frequent spontaneous micro-expressions for Wubai, and stays clear of protected clips (`sleep`, `lieDown`, `wake`, `spinFall`, `dangling`, `bellyPant`).
+- **Gentle Belly-Up Panting (`bellyPant`)**: Slowed to `1.15 Hz` (~0.87s/cycle, matched on Windows) with belly/chest, body squash, limb, jaw, and tongue amplitudes softened to ~30–35% of the initial draft; zero sweat, zero steam, zero floating eyebrows, baked only for `yuanbao` and `wubai` as 12-frame high-color atlas strips, never slipping into `sleep`/`Zzz`.
+- **Unified 0–100 Stamina Pool (`StaminaPool`, Play & On Duty)**: Running drains rapidly (base `-12.0/s`), walking and active gestures drain lightly (`-2.8/s` / `-3.5/s`), idle/sit (`+16.0/s`) and sleep/rest (`+22.0/s`) recover quickly; multipliers `yuanbao` (`4.5x / 0.85x`) > `wubai` (`2.6x / 1.0x`) > other 8 pets (`1.0x / 1.2x`). Pets wake automatically once stamina recovers to `92` after at least `2.5s` rest, and active Agent states or dragging preempt exhaustion immediately.
+- **Raw-Pointer Dizzy `spinFall` & Laser Look-At (All 10 Pets)**: Play mode evaluates shakes and rapid circular orbits against the raw pointer trajectory (never swallowed by `PlayPacer` speed caps), so Yuanbao, Wubai, and all other pets spin dizzy into `spinFall` without premature exhaustion interrupts. Eye-tracking offsets are expanded (`3.0 / 2.4` on fine cats, `0.17 / 0.14` on standard 7 pets) and paired with a real-time eye + subtle head look-at layer aimed at the actual laser dot (suppressed during `sleep`, `lieDown`, `bellyPant`, `spinFall`, and `dangling`).
 
 ### Agent 7-State Mapping (Priority P1 to P7)
 
@@ -123,7 +132,7 @@ node --test test/*.test.mjs
 pnpm pack
 
 # Validate archive limits (< 8 MiB compressed, < 64 MiB unpacked, < 100 B paths, no links/lifecycle scripts)
-node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.4.0.tgz
+node scripts/verify-pack.mjs ./dsh-plugin-pet-cursor-1.5.0.tgz
 
 # Orca plugin read-only validation gates
 orca plugin validate . --json
@@ -166,7 +175,7 @@ Everything runs 100% locally. Pointer coordinates, clicks, and scroll events are
 ### Credits
 
 Built on top of [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) (MIT License), retaining the original copyright notice in [LICENSE](./LICENSE). Key extensions in this repository include:
-- 9 built-in pets with synced rigs and full pre-baked directional strips (including hamster cheek puffs, rabbit hops/thumps, Silver Tabby Cola, and lazy dual-mode British Blue Yuanbao).
+- 10 built-in pets with synced rigs and full pre-baked directional strips (including hamster cheek puffs, rabbit hops/thumps, Silver Tabby Cola, lazy dual-mode British Blue Yuanbao, and Silver Shaded Wubai with true-cat micro-expressions and `bellyPant` fatigue animation).
 - Dual On Duty/Play modes and 7-state multi-session Agent tracking.
 - DeepSeek Harness plugin integration (`cordis.patch.yml`, Host SSE/REST API, sidebar Quick Popover with adaptive contrast tokens).
 - Windows Job-Object-aware click-through overlay fallback, crash downgrade + `--restore` recovery, macOS execute-bit self-healing, and in-window canvas fallback.
